@@ -185,6 +185,7 @@ use crate::render_helpers::blend::{
     scanout_color_transform, set_sdr_capture_blend, BlendSurfaceRenderElement, ContentColor,
     DEFAULT_REFERENCE_LUMINANCE,
 };
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -387,6 +388,7 @@ pub struct Niri {
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
     pub fifo_manager_state: FifoManagerState,
     pub commit_timing_manager_state: CommitTimingManagerState,
+    pub xx_hotkey_state: XxHotkeyManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -3433,6 +3435,8 @@ impl Niri {
         let fifo_manager_state = FifoManagerState::new::<State>(&display_handle);
         let commit_timing_manager_state = CommitTimingManagerState::new::<State>(&display_handle);
 
+        let xx_hotkey_state = XxHotkeyManagerState::new::<State, _>(&display_handle, move |_| true);
+
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
 
@@ -3672,6 +3676,7 @@ impl Niri {
             mutter_x11_interop_state,
             fifo_manager_state,
             commit_timing_manager_state,
+            xx_hotkey_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 

@@ -91,6 +91,7 @@ use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyMana
 use crate::utils::{
     get_surface_size, get_surface_toplevel_coords, output_size, send_scale_transform,
 };
+use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
 
 pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1011,3 +1012,9 @@ impl OutputManagementHandler for State {
 }
 
 impl MutterX11InteropHandler for State {}
+
+impl XxHotkeyHandler for State {
+    fn xx_hotkey_manager_state(&mut self) -> &mut XxHotkeyManagerState {
+        &mut self.niri.xx_hotkey_state
+    }
+}
