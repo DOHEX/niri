@@ -2144,9 +2144,12 @@ impl State {
             self.niri
                 .cursor_manager
                 .reload(&config.cursor.xcursor_theme, config.cursor.xcursor_size);
-            self.niri.cursor_scale_tracker.reload(
-                CursorScaleParams::from_config(config.cursor.shake.clone(), &config.animations),
-            );
+            self.niri
+                .cursor_scale_tracker
+                .reload(CursorScaleParams::from_config(
+                    config.cursor.shake.clone(),
+                    &config.animations,
+                ));
             self.niri.cursor_texture_cache.clear();
         }
 
@@ -5027,7 +5030,9 @@ impl Niri {
         // Get the render cursor to draw.
         let cursor_scale = output_scale.integer_scale();
         let fractional_scale = output_scale.fractional_scale();
-        let render_cursor = self.cursor_manager.get_render_cursor(cursor_scale, fractional_scale);
+        let render_cursor = self
+            .cursor_manager
+            .get_render_cursor(cursor_scale, fractional_scale);
 
         let output_scale = Scale::from(fractional_scale);
 
