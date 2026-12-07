@@ -39,6 +39,7 @@ use crate::render_helpers::{resources, shaders};
 use crate::utils::{get_monotonic_time, logical_output};
 
 pub struct Headless {
+    init_runtime: bool,
     renderer: Option<GlesRenderer>,
     dmabuf_global: Option<DmabufGlobal>,
     /// DRM render node used by the EGL device backing the renderer (if detectable).
@@ -64,11 +65,27 @@ pub struct Headless {
 }
 
 impl Headless {
-    pub fn new(event_loop: LoopHandle<'static, State>) -> Self {
+    pub fn new() -> Self {
+        Self {
+            init_runtime: false,
+            renderer: None,
+            dmabuf_global: None,
+            render_node: None,
+            #[cfg(feature = "xdp-gnome-screencast")]
+            gbm: None,
+            ipc_outputs: Default::default(),
+            udev_seat: "headless".to_owned(),
+            output_counter: 0,
+            outputs: HashMap::new(),
+        }
+    }
+
+    pub fn new_with_runtime(event_loop: LoopHandle<'static, State>) -> Self {
         let udev_seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".to_owned());
         init_headless_libinput(event_loop, &udev_seat);
 
         Self {
+            init_runtime: true,
             renderer: None,
             dmabuf_global: None,
             render_node: None,
@@ -87,6 +104,10 @@ impl Headless {
     }
 
     pub fn init(&mut self, niri: &mut Niri) {
+        if !self.init_runtime {
+            return;
+        }
+
         if let Err(err) = self.add_renderer() {
             warn!("failed to create headless renderer: {err:?}");
         } else if let Some(renderer) = self.renderer.as_mut() {
@@ -519,19 +540,7 @@ impl Headless {
 
 impl Default for Headless {
     fn default() -> Self {
-        // This is only used by tests / callers that don't care about input.
-        // Headless libinput requires an event loop handle, so default disables it.
-        Self {
-            renderer: None,
-            dmabuf_global: None,
-            render_node: None,
-            #[cfg(feature = "xdp-gnome-screencast")]
-            gbm: None,
-            ipc_outputs: Default::default(),
-            udev_seat: "seat0".to_string(),
-            output_counter: 0,
-            outputs: HashMap::new(),
-        }
+        Self::new()
     }
 }
 

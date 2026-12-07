@@ -853,7 +853,11 @@ impl State {
             || env::var_os("DISPLAY").is_some();
 
         let mut backend = if headless {
-            let headless = Headless::new(event_loop.clone());
+            let headless = if create_wayland_socket {
+                Headless::new_with_runtime(event_loop.clone())
+            } else {
+                Headless::new()
+            };
             Backend::Headless(headless)
         } else if has_display {
             let winit = Winit::new(config.clone(), event_loop.clone())?;
