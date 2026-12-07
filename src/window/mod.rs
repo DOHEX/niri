@@ -82,6 +82,9 @@ pub struct ResolvedWindowRules {
     /// Whether to ignore `xdg_toplevel.set_minimized` requests from the client itself.
     pub block_minimize: Option<bool>,
 
+    /// Whether to lock the mouse inside this window while it is focused.
+    pub grab_mouse_when_focused: Option<bool>,
+
     /// Extra bound on the minimum window width.
     pub min_width: Option<u16>,
     /// Extra bound on the minimum window height.
@@ -137,6 +140,9 @@ pub struct ResolvedWindowRules {
 
     /// Override whether to set the Tiled xdg-toplevel state on the window.
     pub tiled_state: Option<bool>,
+
+    /// Keep sending frame callbacks at this FPS even when this window is invisible.
+    pub offscreen_fps: f64,
 
     /// Background effect configuration.
     pub background_effect: BackgroundEffect,
@@ -294,6 +300,10 @@ impl ResolvedWindowRules {
                     resolved.block_minimize = Some(x);
                 }
 
+                if let Some(x) = rule.grab_mouse_when_focused {
+                    resolved.grab_mouse_when_focused = Some(x);
+                }
+
                 if let Some(x) = rule.min_width {
                     resolved.min_width = Some(x);
                 }
@@ -347,6 +357,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.tiled_state {
                     resolved.tiled_state = Some(x);
+                }
+                if let Some(x) = rule.offscreen_fps {
+                    resolved.offscreen_fps = x.0;
                 }
 
                 resolved

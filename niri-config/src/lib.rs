@@ -2380,6 +2380,7 @@ mod tests {
                     on_xdg_activate: Some(
                         Ignore,
                     ),
+                    grab_mouse_when_focused: None,
                     min_width: None,
                     min_height: None,
                     max_width: None,
@@ -2474,6 +2475,7 @@ mod tests {
                         ),
                     ),
                     tiled_state: None,
+                    offscreen_fps: None,
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,

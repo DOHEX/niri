@@ -9,12 +9,12 @@ use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel;
 use super::*;
 
 fn power_off_monitors(f: &mut Fixture) {
-    let crate::niri::State { backend, niri } = f.niri_state();
+    let crate::niri::State { backend, niri, .. } = f.niri_state();
     niri.deactivate_monitors(backend, false);
 }
 
 fn power_on_monitors(f: &mut Fixture) {
-    let crate::niri::State { backend, niri } = f.niri_state();
+    let crate::niri::State { backend, niri, .. } = f.niri_state();
     niri.activate_monitors(backend);
 }
 
