@@ -153,9 +153,17 @@ fn unnamed_virtual_outputs_do_not_advance_counter_for_named_outputs() {
 }
 
 #[test]
-fn touch_input_targets_virtual_output_when_focused() {
+fn touch_input_map_to_focused_output_targets_virtual_output() {
     let mut f = Fixture::new();
     f.add_output(1, (1920, 1080));
+
+    let first = f
+        .niri()
+        .global_space
+        .outputs()
+        .next()
+        .unwrap()
+        .clone();
 
     let name = {
         let state = f.niri_state();
@@ -175,8 +183,8 @@ fn touch_input_targets_virtual_output_when_focused() {
 
     f.niri().layout.focus_output(&virt);
 
-    // With no explicit `input.touch.map-to-output` configured,
-    // touch should follow the active output (which may be virtual).
-    let touch_output = f.niri().output_for_touch().unwrap().clone();
-    assert_eq!(touch_output, virt);
+    assert_eq!(f.niri().output_for_touch().unwrap().clone(), first);
+
+    f.niri().config.borrow_mut().input.touch.map_to_focused_output = true;
+    assert_eq!(f.niri().output_for_touch().unwrap().clone(), virt);
 }
