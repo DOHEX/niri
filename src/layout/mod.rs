@@ -989,16 +989,14 @@ impl<W: LayoutElement> Layout<W> {
                         ws.update_config(self.options.clone());
                     }
 
-                    if workspaces.is_empty()
-                        && (self.interactive_move.is_some() || !sticky_tiles.is_empty())
-                    {
-                        workspaces.push(Workspace::new_no_outputs(
-                            self.clock.clone(),
-                            self.options.clone(),
-                        ));
-                    }
-
                     if !sticky_tiles.is_empty() {
+                        if workspaces.is_empty() {
+                            workspaces.push(Workspace::new_no_outputs(
+                                self.clock.clone(),
+                                self.options.clone(),
+                            ));
+                        }
+
                         let ws = &mut workspaces[0];
                         for tile in sticky_tiles {
                             let width = ColumnWidth::Fixed(tile.tile_expected_or_current_size().w);
