@@ -990,7 +990,7 @@ impl<W: LayoutElement> Layout<W> {
                     }
 
                     if workspaces.is_empty()
-                        && !(self.interactive_move.is_some() && sticky_tiles.is_empty())
+                        && (self.interactive_move.is_some() || !sticky_tiles.is_empty())
                     {
                         workspaces.push(Workspace::new_no_outputs(
                             self.clock.clone(),
