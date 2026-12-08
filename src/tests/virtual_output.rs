@@ -1,6 +1,5 @@
-use crate::niri::RedrawState;
-
 use super::*;
+use crate::niri::RedrawState;
 
 #[test]
 fn virtual_output_custom_mode_does_not_accumulate_modes() {
