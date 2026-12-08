@@ -395,6 +395,7 @@ impl Winit {
                 RedrawState::Queued => (),
                 RedrawState::WaitingForVBlank { .. } => unreachable!(),
                 RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
+                RedrawState::WaitingForVirtualVBlank { .. } => unreachable!(),
                 RedrawState::WaitingForEstimatedVBlank(_) => unreachable!(),
                 RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
                     niri.event_loop.remove(token);

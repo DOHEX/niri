@@ -362,14 +362,12 @@ impl Backend {
         }
     }
 
-    /// Create a new virtual output and return its name.
-    /// Only supported on TTY and Headless backends.
     pub fn create_virtual_output(
         &mut self,
         niri: &mut Niri,
-        width: u16,
-        height: u16,
-        refresh_rate: u32,
+        width: Option<u16>,
+        height: Option<u16>,
+        refresh_rate: Option<u32>,
         name: Option<String>,
     ) -> Result<String, String> {
         match self {

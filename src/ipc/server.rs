@@ -440,10 +440,6 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             refresh_rate,
             name,
         } => {
-            let width = width.unwrap_or(1920);
-            let height = height.unwrap_or(1080);
-            let refresh_rate = refresh_rate.unwrap_or(60);
-
             let (tx, rx) = async_channel::bounded(1);
 
             ctx.event_loop.insert_idle(move |state| {

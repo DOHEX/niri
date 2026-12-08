@@ -1,11 +1,9 @@
-//! Note: This backend has limited DMA-BUF support intended for screencopy.
-
 use std::collections::HashMap;
+use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::{io, mem};
 
 use anyhow::Context as _;
 use niri_config::OutputName;
@@ -18,49 +16,32 @@ use smithay::backend::drm::DrmNode;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::libinput::LibinputInputBackend;
-use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{ImportDma, ImportEgl};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::input;
 use smithay::reexports::input::Libinput;
-use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 #[cfg(feature = "xdp-gnome-screencast")]
 use smithay::utils::DeviceFd;
 use smithay::utils::Size;
 use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal};
-use smithay::wayland::presentation::Refresh;
 
 use super::{virtual_output, IpcOutputMap, OutputId, RenderResult, VirtualOutputMarker};
-use crate::niri::{Niri, RedrawState, State};
+use crate::niri::{Niri, State};
 use crate::render_helpers::{resources, shaders};
-use crate::utils::{get_monotonic_time, logical_output};
+use crate::utils::logical_output;
 
 pub struct Headless {
     init_runtime: bool,
     renderer: Option<GlesRenderer>,
     dmabuf_global: Option<DmabufGlobal>,
-    /// DRM render node used by the EGL device backing the renderer (if detectable).
-    ///
-    /// This is used to provide linux-dmabuf feedback so clients can allocate buffers on the
-    /// correct device/modifier set (important for dmabuf-based screencopy clients like Sunshine).
     render_node: Option<DrmNode>,
-    /// GBM device backed by the detected DRM render node.
-    ///
-    /// This is required for PipeWire/portal screencasting (e.g. Discord/OBS PipeWire sources).
     #[cfg(feature = "xdp-gnome-screencast")]
     gbm: Option<GbmDevice<DeviceFd>>,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
-    /// Seat name used for both libinput udev enumeration (`udev_assign_seat`) and the compositor
-    /// `wl_seat` name.
-    ///
-    /// This defaults to `seat0` and can be overridden with `XDG_SEAT`.
     udev_seat: String,
-    /// Counter for auto-naming headless outputs (HEADLESS-1, HEADLESS-2, etc.)
     output_counter: u32,
-    /// Track outputs by name for removal, storing (Output, OutputId)
     outputs: HashMap<String, (Output, OutputId)>,
 }
 
@@ -129,14 +110,7 @@ impl Headless {
 
             niri.update_shaders();
 
-            // Advertise linux-dmabuf feedback when we can identify the EGL device's DRM render
-            // node. This helps dmabuf-based screencopy clients (e.g. Sunshine) pick compatible
-            // formats/modifiers. If we can't determine a node, fall back to a format-list-only
-            // dmabuf global.
             if self.dmabuf_global.is_none() {
-                // For screencopy, the client-provided dmabuf must be usable as a render target,
-                // so only advertise formats that are both renderable by the EGL context and
-                // importable by the renderer.
                 let render_formats = renderer.egl_context().dmabuf_render_formats();
                 let import_formats: FormatSet = renderer.dmabuf_formats().into_iter().collect();
                 let formats: FormatSet = render_formats
@@ -182,12 +156,11 @@ impl Headless {
                 }
             }
         }
+    }
 
-        // In real headless sessions we want a default output so clients have something to render
-        // on. In tests, the harness explicitly creates predictable `headless-N` outputs; creating
-        // an extra default `HEADLESS-1` here causes name collisions and snapshot churn.
-        if self.outputs.is_empty() && !cfg!(test) {
-            let _ = self.create_virtual_output(niri, 1920, 1080, 60, None);
+    pub fn ensure_default_output(&mut self, niri: &mut Niri) {
+        if self.init_runtime && self.outputs.is_empty() {
+            let _ = self.create_virtual_output(niri, None, None, None, None);
         }
     }
 
@@ -246,8 +219,6 @@ impl Headless {
         Ok(())
     }
 
-    /// Add an output for testing (uses lowercase naming like `headless-1`).
-    /// This is kept for backwards compatibility with tests.
     pub fn add_output(&mut self, niri: &mut Niri, n: u8, size: (u16, u16)) {
         let connector = format!("headless-{n}");
         let make = "niri".to_string();
@@ -310,89 +281,26 @@ impl Headless {
         niri.add_output(output, None, false);
     }
 
-    /// Create a virtual output with the given mode and add it to the compositor.
-    /// Returns the name of the created output.
     pub fn create_virtual_output(
         &mut self,
         niri: &mut Niri,
-        width: u16,
-        height: u16,
-        refresh_rate: u32,
+        width: Option<u16>,
+        height: Option<u16>,
+        refresh_rate: Option<u32>,
         name: Option<String>,
     ) -> Result<String, String> {
-        let mut width = width;
-        let mut height = height;
-        let mut refresh_millihz = refresh_rate.saturating_mul(1000);
-        let mut should_connect = true;
-
-        if let Some(name) = name.as_deref() {
-            let lookup_name = OutputName {
-                connector: name.to_string(),
-                make: None,
-                model: None,
-                serial: None,
-            };
-            let config = niri.config.borrow();
-            if let Some(output_config) = config.outputs.find(&lookup_name) {
-                should_connect = !output_config.off;
-
-                if let Some(mode_config) = output_config.mode {
-                    width = mode_config.mode.width;
-                    height = mode_config.mode.height;
-
-                    let refresh_hz = mode_config.mode.refresh.unwrap_or(60.0);
-                    refresh_millihz =
-                        (refresh_hz * 1000.0).round().clamp(1.0, u32::MAX as f64) as u32;
-                }
-            }
-        }
-
-        if let Some(name) = name.as_deref() {
-            if name.trim().is_empty() {
-                return Err("virtual output name cannot be empty".to_string());
-            }
-            if self.outputs.contains_key(name)
-                || niri.global_space.outputs().any(|o| o.name() == name)
-            {
-                return Err(format!("output '{name}' already exists"));
-            }
-        }
-
-        let built = virtual_output::build_headless_virtual_output(
+        virtual_output::create_virtual_output(
+            niri,
+            &self.ipc_outputs,
+            &mut self.outputs,
             &mut self.output_counter,
             width,
             height,
-            refresh_millihz,
+            refresh_rate,
             name,
-        );
-
-        if self.outputs.contains_key(&built.name)
-            || niri.global_space.outputs().any(|o| o.name() == built.name)
-        {
-            return Err(format!("output '{}' already exists", built.name));
-        }
-
-        self.ipc_outputs
-            .lock()
-            .unwrap()
-            .insert(built.output_id, built.ipc_output);
-
-        self.outputs
-            .insert(built.name.clone(), (built.output.clone(), built.output_id));
-
-        if should_connect {
-            niri.add_output(built.output, Some(built.refresh_interval), false);
-        }
-
-        // Ensure IPC state matches the (potentially) configured mode and connection state.
-        niri.ipc_outputs_changed = true;
-        self.on_output_config_changed(niri);
-
-        Ok(built.name)
+        )
     }
 
-    /// Remove the virtual output with the given name.
-    /// Returns an error if no such virtual output exists.
     pub fn remove_virtual_output(&mut self, niri: &mut Niri, name: &str) -> Result<(), String> {
         virtual_output::remove_virtual_output_from_map(
             niri,
@@ -428,76 +336,13 @@ impl Headless {
         output: &Output,
         target_presentation_time: Duration,
     ) -> RenderResult {
-        let now = get_monotonic_time();
-
-        let states = RenderElementStates::default();
-        let mut presentation_feedbacks = niri.take_presentation_feedbacks(output, &states);
-        presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
-            now,
-            Refresh::Unknown,
-            0,
-            wp_presentation_feedback::Kind::empty(),
-        );
-
-        let output_state = niri.output_state.get_mut(output).unwrap();
-        match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
-            RedrawState::Idle => unreachable!(),
-            RedrawState::Queued => (),
-            RedrawState::WaitingForVBlank { .. } => unreachable!(),
-            RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
-            RedrawState::WaitingForEstimatedVBlank(token)
-            | RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
-                niri.event_loop.remove(token);
-            }
-        }
-
-        output_state.frame_clock.presented(target_presentation_time);
-        output_state.frame_callback_sequence = output_state.frame_callback_sequence.wrapping_add(1);
-
-        let refresh_interval = output_state
-            .frame_clock
-            .refresh_interval()
-            .unwrap_or(Duration::from_micros(16_667));
-
-        let output_clone = output.clone();
-        let timer = Timer::from_duration(refresh_interval);
-        let token = niri
-            .event_loop
-            .insert_source(timer, move |_, _, data| {
-                let output_state = data.niri.output_state.get_mut(&output_clone).unwrap();
-                output_state.frame_callback_sequence =
-                    output_state.frame_callback_sequence.wrapping_add(1);
-
-                match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
-                    RedrawState::WaitingForEstimatedVBlank(_) => (),
-                    RedrawState::WaitingForEstimatedVBlankAndQueued(_) => {
-                        output_state.redraw_state = RedrawState::Queued;
-                        return TimeoutAction::Drop;
-                    }
-                    _ => unreachable!(),
-                }
-
-                if output_state.unfinished_animations_remain {
-                    data.niri.queue_redraw(&output_clone);
-                } else {
-                    data.niri
-                        .send_frame_callbacks_for_virtual_output(&output_clone);
-                }
-                TimeoutAction::Drop
-            })
-            .unwrap();
-        output_state.redraw_state = RedrawState::WaitingForEstimatedVBlank(token);
-
-        RenderResult::Submitted
+        niri.render_virtual_output(output, target_presentation_time)
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
-        let renderer = match self.renderer.as_mut() {
-            Some(r) => r,
-            None => {
-                debug!("import_dmabuf: no renderer available");
-                return false;
-            }
+        let Some(renderer) = self.renderer.as_mut() else {
+            debug!("import_dmabuf: no renderer available");
+            return false;
         };
 
         let render_formats = renderer.egl_context().dmabuf_render_formats();
@@ -576,8 +421,6 @@ impl input::LibinputInterface for HeadlessLibinputInterface {
         use std::os::unix::ffi::OsStrExt;
 
         let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| libc::EINVAL)?;
-        // Keep libinput's requested access mode (read-only vs read-write), but add a few
-        // safety/behavior flags (mirrors libseat's noop backend).
         let flags = flags | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
         if fd < 0 {

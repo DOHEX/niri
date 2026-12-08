@@ -110,15 +110,15 @@ pub enum Msg {
         /// When omitted, a unique `HEADLESS-N` name is generated.
         #[arg(long)]
         name: Option<String>,
-        /// Width in pixels.
-        #[arg(long, default_value = "1920")]
-        width: u16,
-        /// Height in pixels.
-        #[arg(long, default_value = "1080")]
-        height: u16,
-        /// Refresh rate in Hz.
-        #[arg(long, default_value = "60")]
-        refresh_rate: u32,
+        /// Width in pixels (defaults to configured mode or 1920).
+        #[arg(long)]
+        width: Option<u16>,
+        /// Height in pixels (defaults to configured mode or 1080).
+        #[arg(long)]
+        height: Option<u16>,
+        /// Refresh rate in Hz (defaults to configured mode or 60).
+        #[arg(long)]
+        refresh_rate: Option<u32>,
     },
     /// Remove a virtual output.
     RemoveVirtualOutput {

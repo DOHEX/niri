@@ -26,10 +26,10 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
-use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use smithay::wayland::shell::xdg::{
     ToplevelState, ToplevelStateSet, XdgToplevelSurfaceRoleAttributes,
 };
+use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
 use crate::handlers::image_copy_capture::WindowSourceMappedId;
 use crate::niri::State;

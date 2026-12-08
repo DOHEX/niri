@@ -2201,7 +2201,8 @@ impl Tty {
             state @ (RedrawState::Idle
             | RedrawState::Queued
             | RedrawState::WaitingForEstimatedVBlank(_)
-            | RedrawState::WaitingForEstimatedVBlankAndQueued(_)) => {
+            | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
+            | RedrawState::WaitingForVirtualVBlank { .. }) => {
                 // This is an error!() because it shouldn't happen, but on some systems it somehow
                 // does. Kernel sending rogue vblank events?
                 //
@@ -2214,7 +2215,8 @@ impl Tty {
 
                 // Remove the leftover timer.
                 if let RedrawState::WaitingForEstimatedVBlank(token)
-                | RedrawState::WaitingForEstimatedVBlankAndQueued(token) = state
+                | RedrawState::WaitingForEstimatedVBlankAndQueued(token)
+                | RedrawState::WaitingForVirtualVBlank { token, .. } = state
                 {
                     niri.event_loop.remove(token);
                 }
@@ -2346,9 +2348,8 @@ impl Tty {
 
         let mut rv = RenderResult::Skipped;
 
-        let is_virtual = VirtualOutputMarker::is_virtual(output);
-        if is_virtual {
-            return self.render_virtual_output(niri, output, target_presentation_time);
+        if VirtualOutputMarker::is_virtual(output) {
+            return niri.render_virtual_output(output, target_presentation_time);
         }
 
         let Some(tty_state) = output.user_data().get::<TtyOutputState>() else {
@@ -2830,6 +2831,7 @@ impl Tty {
                             RedrawState::Queued => (),
                             RedrawState::WaitingForVBlank { .. } => unreachable!(),
                             RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
+                            RedrawState::WaitingForVirtualVBlank { .. } => unreachable!(),
                             RedrawState::WaitingForEstimatedVBlank(_) => unreachable!(),
                             RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
                                 niri.event_loop.remove(token);
@@ -2853,6 +2855,7 @@ impl Tty {
                                 RedrawState::Queued => (),
                                 RedrawState::WaitingForVBlank { .. } => unreachable!(),
                                 RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
+                                RedrawState::WaitingForVirtualVBlank { .. } => unreachable!(),
                                 RedrawState::WaitingForEstimatedVBlank(_) => unreachable!(),
                                 RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
                                     niri.event_loop.remove(token);
@@ -3212,12 +3215,8 @@ impl Tty {
             }
         }
 
-        // Since these are not DRM connectors, the loop above does not include them.
-        // If we drop them here, `niri msg outputs` will act as if they are disconnected and
-        // subsequent `niri msg output HEADLESS-* ...` commands will report "not connected".
         for (name, (output, output_id)) in &self.virtual_outputs.outputs {
-            let current_mode = output.current_mode();
-            let Some(mode) = current_mode else {
+            let Some(mode) = output.current_mode() else {
                 continue;
             };
 
@@ -3241,7 +3240,7 @@ impl Tty {
                     refresh_rate: mode.refresh as u32,
                     is_preferred: true,
                 }],
-                current_mode: Some(0),
+                current_mode: logical.as_ref().map(|_| 0),
                 is_custom_mode: true,
                 vrr_supported: false,
                 vrr_enabled: false,
@@ -3261,116 +3260,26 @@ impl Tty {
         self.ipc_outputs.clone()
     }
 
-    /// Render a virtual output (no actual rendering, just presentation feedback).
-    fn render_virtual_output(
-        &mut self,
-        niri: &mut Niri,
-        output: &Output,
-        target_presentation_time: Duration,
-    ) -> RenderResult {
-        use smithay::backend::renderer::element::RenderElementStates;
-        use smithay::wayland::presentation::Refresh;
-
-        let now = get_monotonic_time();
-
-        let states = RenderElementStates::default();
-        let mut presentation_feedbacks = niri.take_presentation_feedbacks(output, &states);
-        presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
-            now,
-            Refresh::Unknown,
-            0,
-            wp_presentation_feedback::Kind::empty(),
-        );
-
-        // Update the frame clock so animation timing works correctly.
-        let Some(output_state) = niri.output_state.get_mut(output) else {
-            error!("missing output state for output {}", output.name());
-            return RenderResult::Skipped;
-        };
-        output_state.frame_clock.presented(target_presentation_time);
-
-        // Use the estimated vblank timer to pace redraws, just like physical outputs.
-        niri.queue_estimated_vblank_timer(output.clone(), target_presentation_time);
-
-        RenderResult::Submitted
-    }
-
     pub fn create_virtual_output(
         &mut self,
         niri: &mut Niri,
-        width: u16,
-        height: u16,
-        refresh_rate: u32,
+        width: Option<u16>,
+        height: Option<u16>,
+        refresh_rate: Option<u32>,
         name: Option<String>,
     ) -> Result<String, String> {
-        let mut width = width;
-        let mut height = height;
-        let mut refresh_millihz = refresh_rate.saturating_mul(1000);
-        let mut should_connect = true;
-
-        if let Some(name) = name.as_deref() {
-            if name.trim().is_empty() {
-                return Err("virtual output name cannot be empty".to_string());
-            }
-
-            let lookup_name = niri_config::OutputName {
-                connector: name.to_string(),
-                make: None,
-                model: None,
-                serial: None,
-            };
-            let config = self.config.borrow();
-            if let Some(output_config) = config.outputs.find(&lookup_name) {
-                should_connect = !output_config.off;
-
-                if let Some(mode_config) = output_config.mode {
-                    width = mode_config.mode.width;
-                    height = mode_config.mode.height;
-
-                    let refresh_hz = mode_config.mode.refresh.unwrap_or(60.0);
-                    refresh_millihz =
-                        (refresh_hz * 1000.0).round().clamp(1.0, u32::MAX as f64) as u32;
-                }
-            }
-
-            if self.virtual_outputs.outputs.contains_key(name)
-                || niri.global_space.outputs().any(|o| o.name() == name)
-            {
-                return Err(format!("output '{name}' already exists"));
-            }
-        }
-
-        let built = virtual_output::build_headless_virtual_output(
+        let name = virtual_output::create_virtual_output(
+            niri,
+            &self.ipc_outputs,
+            &mut self.virtual_outputs.outputs,
             &mut self.virtual_outputs.counter,
             width,
             height,
-            refresh_millihz,
+            refresh_rate,
             name,
-        );
-
-        if self.virtual_outputs.outputs.contains_key(&built.name)
-            || niri.global_space.outputs().any(|o| o.name() == built.name)
-        {
-            return Err(format!("output '{}' already exists", built.name));
-        }
-
-        self.ipc_outputs
-            .lock()
-            .unwrap()
-            .insert(built.output_id, built.ipc_output);
-
-        self.virtual_outputs
-            .outputs
-            .insert(built.name.clone(), (built.output.clone(), built.output_id));
-
-        if should_connect {
-            niri.add_output(built.output, Some(built.refresh_interval), false);
-        }
-
-        // Ensure IPC reflects the configured mode immediately.
+        )?;
         self.refresh_ipc_outputs(niri);
-
-        Ok(built.name)
+        Ok(name)
     }
 
     pub fn remove_virtual_output(&mut self, niri: &mut Niri, name: &str) -> Result<(), String> {
