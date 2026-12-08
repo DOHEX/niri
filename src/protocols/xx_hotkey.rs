@@ -247,7 +247,10 @@ where
                 }
 
                 let Some(modifiers) = parse_modifiers(modifiers.into()) else {
-                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
+                    resource.post_error(
+                        xx_hotkey_v1::Error::InvalidTrigger,
+                        "invalid trigger modifiers",
+                    );
                     return;
                 };
 
@@ -258,7 +261,10 @@ where
             }
             xx_hotkey_v1::Request::SetButtonTrigger { button, modifiers } => {
                 let Some(modifiers) = parse_modifiers(modifiers.into()) else {
-                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
+                    resource.post_error(
+                        xx_hotkey_v1::Error::InvalidTrigger,
+                        "invalid trigger modifiers",
+                    );
                     return;
                 };
 
