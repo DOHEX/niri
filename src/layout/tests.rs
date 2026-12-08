@@ -1014,6 +1014,12 @@ impl Op {
                 mut params,
                 next_to_id,
             } => {
+                // Also covers windows outside workspaces (minimized pool, sticky tiles), which the
+                // loops below don't see.
+                if layout.has_window(&params.id) {
+                    return;
+                }
+
                 let mut found_next_to = false;
 
                 if let Some(InteractiveMoveState::Moving(move_)) = &layout.interactive_move {
@@ -1091,6 +1097,12 @@ impl Op {
                 mut params,
                 ws_name,
             } => {
+                // Also covers windows outside workspaces (minimized pool, sticky tiles), which the
+                // loops below don't see.
+                if layout.has_window(&params.id) {
+                    return;
+                }
+
                 let ws_name = format!("ws{ws_name}");
                 let mut ws_id = None;
 
@@ -4168,6 +4180,32 @@ fn add_window_next_to_only_interactively_moved_without_outputs() {
         Op::AddWindowNextTo {
             params: TestWindowParams::new(3),
             next_to_id: 2,
+        },
+    ];
+
+    check_ops(ops);
+}
+
+#[test]
+fn add_window_to_named_workspace_skips_minimized_id() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddNamedWorkspace {
+            ws_name: 5,
+            output_names: vec![],
+            layout_config: None,
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::MinimizeWindow { id: 1 },
+        Op::AddWindowToNamedWorkspace {
+            params: TestWindowParams::new(1),
+            ws_name: 5,
+        },
+        Op::AddWindowNextTo {
+            params: TestWindowParams::new(1),
+            next_to_id: 1,
         },
     ];
 
