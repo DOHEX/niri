@@ -3321,7 +3321,7 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/DOHEX/smithay.git?rev=f874181fad865dae019d152516d46e011cf44a4a#f874181fad865dae019d152516d46e011cf44a4a"
+source = "git+https://github.com/DOHEX/smithay.git?rev=a610d0159aa1f93be0a45899305a9f207778deb5#a610d0159aa1f93be0a45899305a9f207778deb5"
 dependencies = [
  "aliasable",
  "appendlist",
@@ -3402,7 +3402,7 @@ dependencies = [
 [[package]]
 name = "smithay-drm-extras"
 version = "0.1.0"
-source = "git+https://github.com/DOHEX/smithay.git?rev=f874181fad865dae019d152516d46e011cf44a4a#f874181fad865dae019d152516d46e011cf44a4a"
+source = "git+https://github.com/DOHEX/smithay.git?rev=a610d0159aa1f93be0a45899305a9f207778deb5#a610d0159aa1f93be0a45899305a9f207778deb5"
 dependencies = [
  "drm",
  "libdisplay-info",
@@ -3517,7 +3517,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
