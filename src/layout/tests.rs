@@ -3563,6 +3563,38 @@ fn re_hiding_on_switch_away_keeps_the_switch_target_valid() {
 }
 
 #[test]
+fn dnd_workspace_switch_down_does_not_enter_the_hidden_block() {
+    // Found by proptest: during a DnD scroll, switch_workspace_down() clamped the next
+    // apparent workspace to the end of the vec, which could be a hidden workspace.
+    check_ops([
+        Op::AddNamedWorkspace {
+            ws_name: 5,
+            output_names: vec![],
+            layout_config: None,
+        },
+        Op::AddOutput(1),
+        Op::AddOutput(5),
+        Op::AddOutput(1),
+        Op::UpdateWorkspaceLayoutConfig {
+            ws_name: 1,
+            layout_config: None,
+        },
+        Op::ToggleOverview,
+        Op::ToggleWorkspaceVisibility(5),
+        Op::DndUpdate {
+            output_idx: 5,
+            px: 0.0,
+            py: 0.0,
+        },
+        Op::AddWindowNextTo {
+            params: TestWindowParams::new(1),
+            next_to_id: 1,
+        },
+        Op::FocusWindowOrWorkspaceDown,
+    ]);
+}
+
+#[test]
 fn add_output_during_workspace_switch_gesture() {
     // Found by proptest: add_output's two-workspace cleanup ran while a
     // workspace switch gesture was in progress, tripping clean_up_workspaces'

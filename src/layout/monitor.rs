@@ -1452,7 +1452,14 @@ impl<W: LayoutElement> Monitor<W> {
             Some(WorkspaceSwitch::Gesture(gesture)) if gesture.dnd_last_event_time.is_some() => {
                 let current = gesture.current_idx;
                 let new = current.ceil() - 1.;
-                new.clamp(0., (self.workspaces.len() - 1) as f64) as usize
+                // Hidden workspaces sit past the end of the visible region and must not
+                // become active.
+                let visible_end = self
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.hidden)
+                    .unwrap_or(self.workspaces.len());
+                new.clamp(0., visible_end.saturating_sub(1) as f64) as usize
             }
             // If the workspace is hidden, we shouldn't switch to it.
             _ => {
@@ -1487,7 +1494,14 @@ impl<W: LayoutElement> Monitor<W> {
             Some(WorkspaceSwitch::Gesture(gesture)) if gesture.dnd_last_event_time.is_some() => {
                 let current = gesture.current_idx;
                 let new = current.floor() + 1.;
-                new.clamp(0., (self.workspaces.len() - 1) as f64) as usize
+                // Hidden workspaces sit past the end of the visible region and must not
+                // become active.
+                let visible_end = self
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.hidden)
+                    .unwrap_or(self.workspaces.len());
+                new.clamp(0., visible_end.saturating_sub(1) as f64) as usize
             }
             // If the workspace is hidden, we shouldn't switch to it.
             // Instead we need to bump the workspace down
