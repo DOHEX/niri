@@ -2955,6 +2955,10 @@ impl<W: LayoutElement> Monitor<W> {
             visible_count > 0,
             "monitor must have at least one visible workspace"
         );
+        assert!(
+            self.active_workspace_idx < visible_count,
+            "active workspace must not be inside the hidden block"
+        );
 
         // The visible region ends with an empty unnamed workspace. When a hidden
         // block exists, that same workspace is the guard directly before the block.
