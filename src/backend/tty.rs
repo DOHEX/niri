@@ -1852,7 +1852,8 @@ impl Tty {
 
         // Do one throwaway `render_frame` — the exact path that would fail — and, if it errors,
         // recreate the compositor with 8-bit formats. HDR signalling still works on an 8-bit
-        // framebuffer, just with banding. Only runs for 10-bit HDR outputs, once per connector at setup.
+        // framebuffer, just with banding. Only runs for 10-bit HDR outputs, once per connector at
+        // setup.
         if using_10bit_formats {
             let trial_ok = match self.gpu_manager.renderer(
                 &self.primary_render_node,
@@ -4828,7 +4829,6 @@ mod tests {
     use insta::assert_debug_snapshot;
     use niri_config::output::Modeline;
     use niri_ipc::{HSyncPolarity, VSyncPolarity};
-
     use smithay::wayland::color::management::ImageDescription;
 
     use crate::backend::tty::{

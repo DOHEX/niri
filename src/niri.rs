@@ -3967,7 +3967,8 @@ impl Niri {
             None,
         );
 
-        self.layout.add_output(output.clone(), layout_config, isolated);
+        self.layout
+            .add_output(output.clone(), layout_config, isolated);
 
         let lock_render_state = if self.is_locked() {
             // We haven't rendered anything yet so it's as good as locked.
@@ -6894,21 +6895,15 @@ impl Niri {
         let frame_callback_time = get_monotonic_time();
 
         for mapped in self.layout.windows_for_output_mut(output) {
-            mapped.send_frame(
-                output,
-                frame_callback_time,
-                None,
-                |_, _| Some(output.clone()),
-            );
+            mapped.send_frame(output, frame_callback_time, None, |_, _| {
+                Some(output.clone())
+            });
         }
 
         for surface in layer_map_for_output(output).layers() {
-            surface.send_frame(
-                output,
-                frame_callback_time,
-                None,
-                |_, _| Some(output.clone()),
-            );
+            surface.send_frame(output, frame_callback_time, None, |_, _| {
+                Some(output.clone())
+            });
         }
 
         if let Some(surface) = &self.output_state[output].lock_surface {

@@ -2654,6 +2654,10 @@ impl<W: LayoutElement> Layout<W> {
             if self.is_sticky_window(window) {
                 return;
             }
+            // Minimized windows aren't on any monitor; moving one would hit the unwrap below.
+            if self.is_minimized(window) {
+                return;
+            }
         } else if self
             .active_monitor_ref()
             .is_some_and(|mon| mon.sticky_is_active())
@@ -4239,6 +4243,11 @@ impl<W: LayoutElement> Layout<W> {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 return;
             }
+        }
+
+        // Minimized windows aren't on any monitor; moving one would hit an unwrap below.
+        if window.is_some_and(|window| self.is_minimized(window)) {
+            return;
         }
 
         if let MonitorSet::Normal {

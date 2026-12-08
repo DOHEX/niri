@@ -2886,7 +2886,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let axis = self.axis();
         // Use the stationary view offset, consistent with how moving floating windows doesn't spam
         // the IPC in progress.
-        let view_main = self.column_main_pos(self.active_column_idx) + self.view_offset.stationary();
+        let view_main =
+            self.column_main_pos(self.active_column_idx) + self.view_offset.stationary();
         let view_off = Point::from((-view_main, 0.));
 
         let column_mains = self.column_main_positions(self.data.iter().copied());
