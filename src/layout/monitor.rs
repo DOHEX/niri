@@ -673,6 +673,15 @@ impl<W: LayoutElement> Monitor<W> {
                     .unwrap_or_else(|| self.active_workspace_idx.min(self.workspaces.len() - 1));
                 self.active_workspace_idx = idx;
 
+                // Hiding the previous workspace shrinks the visible region, so the old render
+                // index may now point into the hidden block or past the end.
+                let visible_end = self
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.hidden)
+                    .unwrap_or(self.workspaces.len());
+                let current_idx = current_idx.min(visible_end.saturating_sub(1) as f64);
+
                 self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
                     self.clock.clone(),
                     current_idx,

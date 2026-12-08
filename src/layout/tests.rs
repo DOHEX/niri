@@ -3595,6 +3595,34 @@ fn dnd_workspace_switch_down_does_not_enter_the_hidden_block() {
 }
 
 #[test]
+fn focus_minimized_window_on_hidden_workspace_then_switch_down() {
+    // Found by proptest (CI): restoring a minimized window that belonged to a now-hidden
+    // workspace, then switching down with empty_workspace_above_first left a workspace switch
+    // animation pointing past the end of the workspace vec.
+    check_ops([
+        Op::AddNamedWorkspace {
+            ws_name: 4,
+            output_names: vec![],
+            layout_config: None,
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::AddOutput(1),
+        Op::ToggleWorkspaceVisibility(4),
+        Op::MinimizeWindow { id: 2 },
+        Op::UpdateConfig {
+            layout_config: Box::new(niri_config::LayoutPart {
+                empty_workspace_above_first: Some(Flag(true)),
+                ..Default::default()
+            }),
+        },
+        Op::FocusWindow(2),
+        Op::FocusWorkspaceDown,
+    ]);
+}
+
+#[test]
 fn add_output_during_workspace_switch_gesture() {
     // Found by proptest: add_output's two-workspace cleanup ran while a
     // workspace switch gesture was in progress, tripping clean_up_workspaces'
