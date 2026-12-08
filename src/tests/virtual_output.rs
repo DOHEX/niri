@@ -157,13 +157,7 @@ fn touch_input_map_to_focused_output_targets_virtual_output() {
     let mut f = Fixture::new();
     f.add_output(1, (1920, 1080));
 
-    let first = f
-        .niri()
-        .global_space
-        .outputs()
-        .next()
-        .unwrap()
-        .clone();
+    let first = f.niri().global_space.outputs().next().unwrap().clone();
 
     let name = {
         let state = f.niri_state();
@@ -185,6 +179,11 @@ fn touch_input_map_to_focused_output_targets_virtual_output() {
 
     assert_eq!(f.niri().output_for_touch().unwrap().clone(), first);
 
-    f.niri().config.borrow_mut().input.touch.map_to_focused_output = true;
+    f.niri()
+        .config
+        .borrow_mut()
+        .input
+        .touch
+        .map_to_focused_output = true;
     assert_eq!(f.niri().output_for_touch().unwrap().clone(), virt);
 }
