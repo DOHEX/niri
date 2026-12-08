@@ -3439,6 +3439,31 @@ fn move_window_to_new_workspace_on_other_output() {
 }
 
 #[test]
+fn unname_visible_workspace_with_empty_workspace_above_first() {
+    let options = Options {
+        layout: niri_config::Layout {
+            empty_workspace_above_first: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddNamedWorkspace {
+            ws_name: 5,
+            output_names: vec![],
+            layout_config: None,
+        },
+        Op::MoveWorkspaceUp,
+        Op::FocusWindowOrWorkspaceUp,
+        Op::UnnameWorkspace { ws_name: 5 },
+    ];
+
+    check_ops_with_options(options, ops);
+}
+
+#[test]
 fn move_window_to_new_workspace_with_empty_workspace_above_first() {
     let options = Options {
         layout: niri_config::Layout {
@@ -4210,6 +4235,43 @@ fn add_window_to_named_workspace_skips_minimized_id() {
     ];
 
     check_ops(ops);
+}
+
+#[test]
+fn move_minimized_window_to_workspace_does_nothing() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(4),
+        },
+        Op::ToggleWindowMinimized { id: 4 },
+        Op::MoveWindowToWorkspace {
+            window_id: Some(4),
+            workspace_idx: 0,
+        },
+    ];
+
+    let layout = check_ops(ops);
+    assert!(layout.is_minimized(&4));
+}
+
+#[test]
+fn move_minimized_window_to_output_does_nothing() {
+    let ops = [
+        Op::AddOutput(3),
+        Op::AddWindow {
+            params: TestWindowParams::new(5),
+        },
+        Op::MinimizeWindow { id: 5 },
+        Op::MoveWindowToOutput {
+            window_id: Some(5),
+            output_id: 3,
+            target_ws_idx: None,
+        },
+    ];
+
+    let layout = check_ops(ops);
+    assert!(layout.is_minimized(&5));
 }
 
 #[test]

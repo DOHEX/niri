@@ -977,6 +977,12 @@ impl<W: LayoutElement> Monitor<W> {
             return None;
         };
 
+        // Nothing to unhide. Removing and re-inserting a visible workspace would only move it
+        // around (and could put it past the end once empty workspaces get cleaned up).
+        if !self.workspaces[idx].hidden {
+            return Some(idx);
+        }
+
         // Hidden workspaces are positioned physically after visible workspaces in their
         // workspace vec, because of this on unhide we need to position them to match
         // where they were originally on unhide.
@@ -985,8 +991,12 @@ impl<W: LayoutElement> Monitor<W> {
         ws.hidden = false;
         ws.needs_hidden = needs_hidden;
         ws.original_idx = None;
+        // Removing the workspace can clean up empty ones, so the original index may now be out
+        // of bounds.
+        let original_idx = original_idx.min(self.workspaces.len());
         self.insert_workspace(ws, original_idx, false);
-        return Some(original_idx);
+        // insert_workspace() may adjust the index (e.g. to keep an empty workspace on top).
+        self.idx_of_ws(id)
     }
 
     pub fn hide_workspace_by_name(&mut self, name: &str) {
