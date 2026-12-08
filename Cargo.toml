@@ -198,8 +198,17 @@ assets = [
     ["resources/niri-shutdown.target", "/usr/lib/systemd/user/", "644"],
 ]
 
-# Local smithay with connector color state support (HDR) and the color-management
-# protocol from Smithay PR #1143. To be removed once both are upstream.
+# DOHEX/smithay fork with connector color state support (HDR), the color-management
+# protocol from Smithay PR #1143, the Vulkan renderer and other unmerged work.
+# Pinned to a commit so CI and other machines build the same code. To bump it, update
+# both revs and run `cargo update -p smithay -p smithay-drm-extras`.
+#
+# For local development against a smithay checkout next to this repo, put this in
+# .cargo/config.toml (git-ignored) instead of editing this file:
+#
+#   [patch."https://github.com/DOHEX/smithay.git"]
+#   smithay = { path = "../smithay" }
+#   smithay-drm-extras = { path = "../smithay/smithay-drm-extras" }
 [patch."https://github.com/Smithay/smithay.git"]
-smithay = { path = "../smithay" }
-smithay-drm-extras = { path = "../smithay/smithay-drm-extras" }
+smithay = { git = "https://github.com/DOHEX/smithay.git", rev = "f874181fad865dae019d152516d46e011cf44a4a" }
+smithay-drm-extras = { git = "https://github.com/DOHEX/smithay.git", rev = "f874181fad865dae019d152516d46e011cf44a4a" }
