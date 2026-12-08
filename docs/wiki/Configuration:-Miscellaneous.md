@@ -23,7 +23,7 @@ cursor {
     hide-when-typing
     hide-after-inactive-ms 1000
     // shake {
-        // off
+        // on
         // max-multiplier 2.5
         // post-expand-delay-ms 250
         // expand-duration-ms 200
@@ -212,12 +212,13 @@ cursor {
 
 Cursor shake detection temporarily enlarges the cursor when you shake the mouse, making it easier to find.
 
-`off` disables cursor shake detection.
+Shake detection is off by default.
+Add `on` to enable it, or `off` to force it off (for example, to override an included config).
 
 ```kdl
 cursor {
     shake {
-        // off
+        on
         max-multiplier 4.5
         behavior "hold"
         sensitivity 2.0
