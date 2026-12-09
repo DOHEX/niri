@@ -104,14 +104,18 @@ pub enum Request {
     /// Defaults to 1920x1080 @ 60 Hz when not specified.
     CreateVirtualOutput {
         /// Width in pixels.
+        #[serde(default)]
         width: Option<u16>,
         /// Height in pixels.
+        #[serde(default)]
         height: Option<u16>,
         /// Refresh rate in Hz.
+        #[serde(default)]
         refresh_rate: Option<u32>,
         /// Optional output name to use instead of auto-generated `HEADLESS-N`.
         ///
         /// When omitted, the compositor will pick a unique name.
+        #[serde(default)]
         name: Option<String>,
     },
     /// Remove a virtual headless output by name.

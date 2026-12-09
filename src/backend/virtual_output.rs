@@ -13,20 +13,10 @@ use crate::frame_clock::FrameClock;
 use crate::niri::Niri;
 use crate::utils::logical_output;
 
-pub(super) struct BuiltVirtualOutput {
-    pub name: String,
-    pub output: Output,
-    pub output_id: OutputId,
-    pub refresh_interval: Duration,
-    pub ipc_output: niri_ipc::Output,
-}
-
 pub(super) fn refresh_interval_from_millihz(refresh_millihz: u64) -> Duration {
     let refresh_millihz = refresh_millihz.max(1);
     let interval_nanos = 1_000_000_000_000 / refresh_millihz;
 
-    // Clamp extremely low refresh rates to a reasonable pacing interval.
-    // This matches existing virtual-output code paths (off/on + mode changes).
     if interval_nanos >= 1_000_000_000 {
         Duration::from_micros(16_667)
     } else {
@@ -35,15 +25,7 @@ pub(super) fn refresh_interval_from_millihz(refresh_millihz: u64) -> Duration {
 }
 
 fn set_virtual_output_mode_single(output: &Output, mode: Mode) {
-    // Virtual outputs represent a single synthetic mode.
-    //
-    // Smithay's `Output` stores a monotonically-growing list of modes. That'd be correct for real
-    // monitors, but for virtual outputs it confuses some clients (e.g. Sunshine/Moonlight) after
-    // multiple custom-mode cycles. Prune the mode list back down to only the active mode so new
-    // wl_output bindings don't see stale historical modes.
-    //
-    // Also, set the preferred mode before changing the current mode so the emitted wl_output
-    // `mode` event includes both CURRENT and PREFERRED flags.
+    // Prune historical modes so clients only see the active synthetic mode.
     output.set_preferred(mode);
     output.change_current_state(Some(mode), None, None, None);
 
@@ -54,32 +36,113 @@ fn set_virtual_output_mode_single(output: &Output, mode: Mode) {
     }
 }
 
-pub(super) fn build_headless_virtual_output(
+fn output_name_exists(
+    niri: &Niri,
+    ipc_outputs: &Arc<Mutex<IpcOutputMap>>,
+    outputs: &HashMap<String, (Output, OutputId)>,
+    name: &str,
+) -> bool {
+    outputs.contains_key(name)
+        || niri.global_space.outputs().any(|o| o.name() == name)
+        || ipc_outputs.lock().unwrap().values().any(|o| o.name == name)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_virtual_output(
+    niri: &mut Niri,
+    ipc_outputs: &Arc<Mutex<IpcOutputMap>>,
+    outputs: &mut HashMap<String, (Output, OutputId)>,
     counter: &mut u32,
-    width: u16,
-    height: u16,
-    refresh_millihz: u32,
+    width: Option<u16>,
+    height: Option<u16>,
+    refresh_rate: Option<u32>,
     name: Option<String>,
-) -> BuiltVirtualOutput {
-    let refresh_millihz = if refresh_millihz < 2_000 {
-        60_000
+) -> Result<String, String> {
+    if width == Some(0) {
+        return Err("width must be greater than 0".to_string());
+    }
+    if height == Some(0) {
+        return Err("height must be greater than 0".to_string());
+    }
+    if refresh_rate == Some(0) {
+        return Err("refresh rate must be greater than 0".to_string());
+    }
+
+    let connector = if let Some(name) = name {
+        if name.trim().is_empty() {
+            return Err("virtual output name cannot be empty".to_string());
+        }
+        if output_name_exists(niri, ipc_outputs, outputs, &name) {
+            return Err(format!("output '{name}' already exists"));
+        }
+        name
     } else {
-        refresh_millihz
+        loop {
+            *counter = counter
+                .checked_add(1)
+                .ok_or_else(|| "virtual output counter overflow".to_string())?;
+            let candidate = format!("HEADLESS-{counter}");
+            if !output_name_exists(niri, ipc_outputs, outputs, &candidate) {
+                break candidate;
+            }
+        }
     };
 
-    let refresh_millihz = refresh_millihz.clamp(1, i32::MAX as u32);
-    let refresh_millihz = refresh_millihz as i32;
-
-    let is_unnamed = name.is_none();
-    let n = if is_unnamed {
-        *counter += 1;
-        *counter
-    } else {
-        *counter
+    let lookup_name = OutputName {
+        connector: connector.clone(),
+        make: None,
+        model: None,
+        serial: None,
     };
 
-    let serial = n.to_string();
-    let connector = name.unwrap_or_else(|| format!("HEADLESS-{n}"));
+    let has_explicit_mode = width.is_some() || height.is_some() || refresh_rate.is_some();
+    let (should_connect, resolved_width, resolved_height, resolved_refresh_millihz) = {
+        let mut config = niri.config.borrow_mut();
+        let output_config = config.outputs.find_mut(&lookup_name);
+        let should_connect = !output_config.as_deref().is_some_and(|c| c.off);
+        let cfg_mode = output_config.as_deref().and_then(|c| c.mode);
+
+        let resolved_width = width
+            .or_else(|| cfg_mode.map(|m| m.mode.width))
+            .unwrap_or(1920);
+        let resolved_height = height
+            .or_else(|| cfg_mode.map(|m| m.mode.height))
+            .unwrap_or(1080);
+        let resolved_refresh_millihz = refresh_rate
+            .map(|r| r.saturating_mul(1000))
+            .or_else(|| {
+                cfg_mode.map(|m| {
+                    let refresh_hz = m.mode.refresh.unwrap_or(60.0);
+                    (refresh_hz * 1000.0).round().clamp(1.0, i32::MAX as f64) as u32
+                })
+            })
+            .unwrap_or(60_000);
+
+        if resolved_width == 0 || resolved_height == 0 {
+            return Err("width and height must be greater than 0".to_string());
+        }
+
+        if has_explicit_mode {
+            if let Some(output_config) = output_config {
+                output_config.mode = Some(niri_config::output::Mode {
+                    custom: true,
+                    mode: niri_ipc::ConfiguredMode {
+                        width: resolved_width,
+                        height: resolved_height,
+                        refresh: Some(resolved_refresh_millihz as f64 / 1000.0),
+                    },
+                });
+            }
+        }
+
+        (
+            should_connect,
+            resolved_width,
+            resolved_height,
+            resolved_refresh_millihz.clamp(1, i32::MAX as u32) as i32,
+        )
+    };
+
     let model = connector.clone();
     let make = "niri".to_string();
 
@@ -90,13 +153,13 @@ pub(super) fn build_headless_virtual_output(
             subpixel: Subpixel::Unknown,
             make: make.clone(),
             model: model.clone(),
-            serial_number: serial.clone(),
+            serial_number: String::new(),
         },
     );
 
     let mode = Mode {
-        size: Size::from((i32::from(width), i32::from(height))),
-        refresh: refresh_millihz,
+        size: Size::from((i32::from(resolved_width), i32::from(resolved_height))),
+        refresh: resolved_refresh_millihz,
     };
     set_virtual_output_mode_single(&output, mode);
 
@@ -104,7 +167,7 @@ pub(super) fn build_headless_virtual_output(
         connector: connector.clone(),
         make: Some(make),
         model: Some(model),
-        serial: Some(serial),
+        serial: None,
     });
 
     output
@@ -112,6 +175,8 @@ pub(super) fn build_headless_virtual_output(
         .insert_if_missing(VirtualOutputMarker::default);
 
     let output_id = OutputId::next();
+    let refresh_interval =
+        refresh_interval_from_millihz(u64::from(resolved_refresh_millihz as u32));
 
     let physical_properties = output.physical_properties();
     let ipc_output = niri_ipc::Output {
@@ -121,28 +186,28 @@ pub(super) fn build_headless_virtual_output(
         serial: None,
         physical_size: None,
         modes: vec![niri_ipc::Mode {
-            width,
-            height,
-            refresh_rate: refresh_millihz as u32,
+            width: resolved_width,
+            height: resolved_height,
+            refresh_rate: resolved_refresh_millihz as u32,
             is_preferred: true,
         }],
-        current_mode: Some(0),
+        current_mode: should_connect.then_some(0),
         is_custom_mode: true,
         vrr_supported: false,
         vrr_enabled: false,
-        logical: Some(logical_output(&output)),
+        logical: should_connect.then(|| logical_output(&output)),
         max_bpc: None,
     };
 
-    let refresh_interval = refresh_interval_from_millihz(u64::from(refresh_millihz as u32));
+    ipc_outputs.lock().unwrap().insert(output_id, ipc_output);
+    outputs.insert(connector.clone(), (output.clone(), output_id));
 
-    BuiltVirtualOutput {
-        name: connector,
-        output,
-        output_id,
-        refresh_interval,
-        ipc_output,
+    if should_connect {
+        niri.add_output(output, Some(refresh_interval), false);
     }
+
+    niri.ipc_outputs_changed = true;
+    Ok(connector)
 }
 
 pub(super) fn remove_virtual_output_from_map(
@@ -167,7 +232,7 @@ pub(super) fn remove_virtual_output_from_map(
         .is_some_and(|output| output.create_virtual)
     {
         return Err(format!(
-            "output '{name}' is configured; remove it from the config or disable it there instead"
+            "output '{name}' has create-virtual in config; remove create-virtual from config first or set it off"
         ));
     }
 
@@ -181,6 +246,7 @@ pub(super) fn remove_virtual_output_from_map(
         niri.remove_output(&output);
     }
 
+    niri.ipc_outputs_changed = true;
     Ok(())
 }
 
@@ -193,29 +259,29 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
     let config = config.borrow();
     let mut resized_outputs = Vec::new();
 
-    // Apply config to all managed virtual outputs, even if currently disconnected (off).
-    // This allows `off`/`on` to work without losing internal state or IPC entries.
     for (output_name, (output, output_id)) in outputs.iter_mut() {
         let name = output.user_data().get::<OutputName>().unwrap();
         let output_config = config.outputs.find(name);
 
         let is_off = output_config.is_some_and(|c| c.off);
         let new_mode = output_config.and_then(|config| {
-            config.mode.as_ref().map(|mode_config| {
+            config.mode.as_ref().and_then(|mode_config| {
+                if mode_config.mode.width == 0 || mode_config.mode.height == 0 {
+                    return None;
+                }
                 let refresh_hz = mode_config.mode.refresh.unwrap_or(60.0);
                 let refresh_millihz =
                     (refresh_hz * 1000.0).round().clamp(1.0, i32::MAX as f64) as i32;
-                Mode {
+                Some(Mode {
                     size: Size::from((
                         i32::from(mode_config.mode.width),
                         i32::from(mode_config.mode.height),
                     )),
                     refresh: refresh_millihz,
-                }
+                })
             })
         });
 
-        // Apply mode changes even when off so the mode is ready when re-enabled.
         let mut mode_changed = false;
         if let Some(new_mode) = new_mode {
             if output.current_mode() != Some(new_mode) {
@@ -230,7 +296,6 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
                             refresh_rate: new_mode.refresh as u32,
                             is_preferred: true,
                         }];
-                        ipc_output.current_mode = Some(0);
                         ipc_output.is_custom_mode = true;
                     }
                 }
@@ -242,7 +307,6 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
             .outputs()
             .any(|o| o.name() == *output_name);
 
-        // Handle off/on by removing/adding the output from/to the space.
         match (is_off, was_connected) {
             (true, true) => {
                 niri.remove_output(output);
@@ -268,7 +332,6 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
 
         if mode_changed && !is_off && is_connected {
             if let Some(new_mode) = output.current_mode() {
-                // Keep refresh pacing in sync with the new mode when connected.
                 if let Some(output_state) = niri.output_state.get_mut(output) {
                     let refresh_millihz = new_mode.refresh.max(1) as u64;
                     let refresh_interval = refresh_interval_from_millihz(refresh_millihz);
@@ -282,6 +345,7 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
         if let Some(ipc_outputs) = ipc_outputs {
             if let Some(ipc_output) = ipc_outputs.lock().unwrap().get_mut(output_id) {
                 ipc_output.logical = is_connected.then(|| logical_output(output));
+                ipc_output.current_mode = is_connected.then_some(0);
             }
         }
     }

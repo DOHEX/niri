@@ -210,5 +210,5 @@ assets = [
 #   smithay = { path = "../smithay" }
 #   smithay-drm-extras = { path = "../smithay/smithay-drm-extras" }
 [patch."https://github.com/Smithay/smithay.git"]
-smithay = { git = "https://github.com/DOHEX/smithay.git", rev = "f874181fad865dae019d152516d46e011cf44a4a" }
-smithay-drm-extras = { git = "https://github.com/DOHEX/smithay.git", rev = "f874181fad865dae019d152516d46e011cf44a4a" }
+smithay = { git = "https://github.com/DOHEX/smithay.git", rev = "a610d0159aa1f93be0a45899305a9f207778deb5" }
+smithay-drm-extras = { git = "https://github.com/DOHEX/smithay.git", rev = "a610d0159aa1f93be0a45899305a9f207778deb5" }

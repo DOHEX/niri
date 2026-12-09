@@ -109,7 +109,7 @@ use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraintsState};
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::pointer_warp::PointerWarpManager;
-use smithay::wayland::presentation::PresentationState;
+use smithay::wayland::presentation::{PresentationState, Refresh};
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::security_context::SecurityContextState;
 use smithay::wayland::selection::data_device::{set_data_device_selection, DataDeviceState};
@@ -141,6 +141,7 @@ use crate::animation::Clock;
 use crate::backend::tty::SurfaceDmabufFeedback;
 use crate::backend::{Backend, Headless, OutputHdrCaps, RenderResult, Tty, Winit};
 use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, XCursor};
+use crate::cursor_scale::{CursorScaleParams, CursorScaleTracker};
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_locale1::Locale1ToNiri;
 #[cfg(feature = "dbus")]
@@ -162,9 +163,9 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_horizontal_wheel_binds,
-    mods_with_mouse_binds, mods_with_tablet_stylus_binds, mods_with_vertical_wheel_binds,
-    TabletData,
+    apply_libinput_settings, is_bound_in_config, mods_with_finger_scroll_binds,
+    mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
+    mods_with_vertical_wheel_binds, TabletData,
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
@@ -181,6 +182,7 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blend::{
     scanout_color_transform, set_sdr_capture_blend, BlendSurfaceRenderElement, ContentColor,
     DEFAULT_REFERENCE_LUMINANCE,
@@ -387,6 +389,7 @@ pub struct Niri {
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
     pub fifo_manager_state: FifoManagerState,
     pub commit_timing_manager_state: CommitTimingManagerState,
+    pub xx_hotkey_state: XxHotkeyManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -437,6 +440,10 @@ pub struct Niri {
     /// afterwards without going through the config again.
     pub configured_keymap: Option<KeymapFile>,
 
+    pub cursor_scale_tracker: CursorScaleTracker,
+    /// Timer waking the event loop at the cursor shake decay deadline, along with that deadline
+    /// in animation clock time.
+    pub cursor_scale_timer: Option<(RegistrationToken, Duration)>,
     pub cursor_manager: CursorManager,
     pub cursor_texture_cache: CursorTextureCache,
     pub cursor_shape_manager_state: CursorShapeManagerState,
@@ -626,6 +633,11 @@ pub enum RedrawState {
     WaitingForEstimatedVBlank(RegistrationToken),
     /// A redraw is queued on top of the above.
     WaitingForEstimatedVBlankAndQueued(RegistrationToken),
+    /// Waiting for a virtual output's refresh timer to fire.
+    WaitingForVirtualVBlank {
+        token: RegistrationToken,
+        redraw_needed: bool,
+    },
 }
 
 pub struct PopupGrabState {
@@ -782,6 +794,12 @@ impl RedrawState {
                     redraw_needed: true,
                 }
             }
+            RedrawState::WaitingForVirtualVBlank { token, .. } => {
+                RedrawState::WaitingForVirtualVBlank {
+                    token,
+                    redraw_needed: true,
+                }
+            }
         }
     }
 }
@@ -887,9 +905,10 @@ impl State {
             spawner,
         };
 
-        // Create any declaratively-configured virtual outputs early, so that options like
-        // `focus-at-startup` can target them.
         state.create_virtual_outputs_from_config();
+        if let Backend::Headless(headless) = &mut state.backend {
+            headless.ensure_default_output(&mut state.niri);
+        }
 
         // Load the xkb_file config option if set by the user.
         state.load_xkb_file();
@@ -941,9 +960,9 @@ impl State {
 
             match self.backend.create_virtual_output(
                 &mut self.niri,
-                1920,
-                1080,
-                60,
+                None,
+                None,
+                None,
                 Some(name.clone()),
             ) {
                 Ok(created) => {
@@ -2128,6 +2147,12 @@ impl State {
             self.niri
                 .cursor_manager
                 .reload(&config.cursor.xcursor_theme, config.cursor.xcursor_size);
+            self.niri
+                .cursor_scale_tracker
+                .reload(CursorScaleParams::from_config(
+                    config.cursor.shake.clone(),
+                    &config.animations,
+                ));
             self.niri.cursor_texture_cache.clear();
         }
 
@@ -2197,6 +2222,10 @@ impl State {
                 .hotkey_overlay
                 .on_hotkey_config_updated(new_mod_key);
         }
+
+        self.niri
+            .xx_hotkey_state
+            .revoke_bound_by_compositor(|key| is_bound_in_config(&config, new_mod_key, key));
 
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
@@ -3421,6 +3450,8 @@ impl Niri {
         let fifo_manager_state = FifoManagerState::new::<State>(&display_handle);
         let commit_timing_manager_state = CommitTimingManagerState::new::<State>(&display_handle);
 
+        let xx_hotkey_state = XxHotkeyManagerState::new::<State, _>(&display_handle, move |_| true);
+
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
 
@@ -3453,6 +3484,10 @@ impl Niri {
         seat.add_pointer();
 
         let cursor_shape_manager_state = CursorShapeManagerState::new::<State>(&display_handle);
+        let cursor_scale_tracker = CursorScaleTracker::new(
+            animation_clock.clone(),
+            CursorScaleParams::from_config(config_.cursor.shake.clone(), &config_.animations),
+        );
         let cursor_manager =
             CursorManager::new(&config_.cursor.xcursor_theme, config_.cursor.xcursor_size);
 
@@ -3660,6 +3695,7 @@ impl Niri {
             mutter_x11_interop_state,
             fifo_manager_state,
             commit_timing_manager_state,
+            xx_hotkey_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 
@@ -3675,6 +3711,8 @@ impl Niri {
             cursor_manager,
             cursor_texture_cache: Default::default(),
             cursor_shape_manager_state,
+            cursor_scale_tracker,
+            cursor_scale_timer: None,
             dnd_icon: None,
             outputs_overlapping_pointer: Vec::new(),
             pointer_contents: PointContents::default(),
@@ -4040,6 +4078,7 @@ impl Niri {
             }
             RedrawState::WaitingForEstimatedVBlank(token) => self.event_loop.remove(token),
             RedrawState::WaitingForEstimatedVBlankAndQueued(token) => self.event_loop.remove(token),
+            RedrawState::WaitingForVirtualVBlank { token, .. } => self.event_loop.remove(token),
         }
 
         self.stop_casts_for_target(CastTarget::output(output));
@@ -4954,6 +4993,15 @@ impl Niri {
         self.output_state.keys().cloned().collect()
     }
 
+    #[cfg(test)]
+    pub fn redraw_queued_outputs(&mut self, backend: &mut Backend) {
+        for output in self.queued_outputs() {
+            if self.is_queued(&output) {
+                self.redraw(backend, &output);
+            }
+        }
+    }
+
     pub fn is_queued(&self, output: &Output) -> bool {
         let state = self.output_state.get(output).unwrap();
         match state.redraw_state {
@@ -4964,6 +5012,44 @@ impl Niri {
                 !crate::backend::VirtualOutputMarker::is_virtual(output)
             }
             _ => false,
+        }
+    }
+
+    /// Uploads the textures of every size a cursor expansion goes through.
+    ///
+    /// Without this, each size gets imported on the frame that first needs it, stuttering the
+    /// animation. Already imported textures are only looked up, so calling this on every frame of
+    /// the expansion is cheap; the actual uploads happen on its first frame, still near 1x size.
+    fn preload_magnified_cursor_textures<R: NiriRenderer>(
+        &self,
+        renderer: &mut R,
+        icon: CursorIcon,
+        scale: i32,
+        fractional_scale: f64,
+        max_mult: f64,
+    ) {
+        let _span = tracy_client::span!("Niri::preload_magnified_cursor_textures");
+
+        let cursors =
+            self.cursor_manager
+                .magnified_cursors(icon, scale, fractional_scale, max_mult);
+        for (pixel_size, cursor) in cursors {
+            for idx in 0..cursor.frames().len() {
+                let texture = self
+                    .cursor_texture_cache
+                    .get(icon, pixel_size, scale, &cursor, idx);
+                if let Err(err) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    Point::<f64, Physical>::from((0., 0.)),
+                    &texture,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                ) {
+                    warn!("error preloading a cursor texture: {err:?}");
+                }
+            }
         }
     }
 
@@ -4985,47 +5071,92 @@ impl Niri {
 
         // Get the render cursor to draw.
         let cursor_scale = output_scale.integer_scale();
-        let render_cursor = self.cursor_manager.get_render_cursor(cursor_scale);
+        let fractional_scale = output_scale.fractional_scale();
+        let render_cursor = self
+            .cursor_manager
+            .get_render_cursor(cursor_scale, fractional_scale);
 
-        let output_scale = Scale::from(output.current_scale().fractional_scale());
+        let output_scale = Scale::from(fractional_scale);
 
         match render_cursor {
             RenderCursor::Hidden => (),
             RenderCursor::Surface { surface, hotspot } => {
-                let pointer_pos =
+                let mult = self.cursor_manager.size_multiplier() as f64;
+                let surface_top_left =
                     (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
 
-                push_elements_from_surface_tree(
-                    renderer,
-                    &surface,
-                    pointer_pos,
-                    output_scale,
-                    1.,
-                    Kind::Cursor,
-                    &mut |elem| push(elem.into()),
-                );
+                if (mult - 1.0).abs() < 0.001 {
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| push(elem.into()),
+                    );
+                } else {
+                    let anchor: Point<i32, Physical> =
+                        pointer_pos.to_physical_precise_round(output_scale);
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| {
+                            let scaled = RescaleRenderElement::from_element(elem, anchor, mult);
+                            push(scaled.into());
+                        },
+                    );
+                }
             }
             RenderCursor::Named {
                 icon,
                 scale,
                 cursor,
+                pixel_size,
+                rescale,
             } => {
+                if let Some(max_mult) = self.cursor_scale_tracker.expansion_target() {
+                    self.preload_magnified_cursor_textures(
+                        renderer,
+                        icon,
+                        scale,
+                        fractional_scale,
+                        max_mult,
+                    );
+                }
+
                 let (idx, frame) = cursor.frame(self.start_time.elapsed().as_millis() as u32);
                 let hotspot = XCursor::hotspot(frame).to_logical(scale);
-                let pointer_pos =
+                let element_pos =
                     (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
 
-                let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
+                let texture = self
+                    .cursor_texture_cache
+                    .get(icon, pixel_size, scale, &cursor, idx);
                 match MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    pointer_pos,
+                    element_pos,
                     &texture,
                     None,
                     None,
                     None,
                     Kind::Cursor,
                 ) {
-                    Ok(element) => push(element.into()),
+                    Ok(element) => {
+                        if (rescale - 1.0).abs() < 0.001 {
+                            push(element.into());
+                        } else {
+                            let anchor: Point<i32, Physical> =
+                                pointer_pos.to_physical_precise_round(output_scale);
+                            let scaled =
+                                RescaleRenderElement::from_element(element, anchor, rescale);
+                            push(scaled.into());
+                        }
+                    }
                     Err(err) => {
                         warn!("error importing a cursor texture: {err:?}");
                     }
@@ -5135,6 +5266,10 @@ impl Niri {
                 })
                 .to_f64();
 
+                // Expand bbox by the magnify multiplier around the hotspot so that overlap
+                // detection covers the scaled surface cursor.
+                let mult = f64::from(self.cursor_manager.size_multiplier());
+
                 // FIXME we basically need to pick the largest scale factor across the overlapping
                 // outputs, this is how it's usually done in clients as well.
                 let mut cursor_scale = 1.;
@@ -5155,6 +5290,10 @@ impl Niri {
                         + geo.loc;
                     let mut bbox = bbox_from_surface_tree(surface, (0, 0)).to_f64();
                     bbox.loc += surface_pos;
+                    if mult > 1.01 {
+                        bbox.loc = pointer_pos + (bbox.loc - pointer_pos).upscale(mult);
+                        bbox.size = bbox.size.upscale(mult);
+                    }
 
                     if let Some(mut overlap) = geo.intersection(bbox) {
                         overlaps = true;
@@ -5238,8 +5377,11 @@ impl Niri {
                     let cursor_scale = output.current_scale().integer_scale();
                     let cursor = self
                         .cursor_manager
-                        .get_cursor_with_name(icon, cursor_scale)
-                        .unwrap_or_else(|| self.cursor_manager.get_default_cursor(cursor_scale));
+                        .get_cursor_with_name(icon, cursor_scale, output_scale)
+                        .unwrap_or_else(|| {
+                            self.cursor_manager
+                                .get_default_cursor(cursor_scale, output_scale)
+                        });
 
                     // There's no cursor surface, but there might be a DnD icon.
                     if let Some(dnd_icon) = &self.dnd_icon {
@@ -5334,9 +5476,19 @@ impl Niri {
         // value, so this relies on the frame callback 1 second timer waking up regularly.
         let is_inhibited = self.is_fdo_idle_inhibited.load(Ordering::SeqCst)
             || self.idle_inhibiting_surfaces.iter().any(|surface| {
-                with_states(surface, |states| {
+                let on_scanout = with_states(surface, |states| {
                     surface_primary_scanout_output(surface, states).is_some()
-                })
+                });
+                if on_scanout {
+                    return true;
+                }
+
+                let mut root = surface.clone();
+                while let Some(parent) = get_parent(&root) {
+                    root = parent;
+                }
+                self.output_for_root(&root)
+                    .is_some_and(crate::backend::VirtualOutputMarker::is_virtual)
             });
         self.idle_notifier_state.set_is_inhibited(is_inhibited);
     }
@@ -5428,6 +5580,20 @@ impl Niri {
         self.exit_confirm_dialog.advance_animations();
         self.screenshot_ui.advance_animations();
         self.window_mru_ui.advance_animations();
+
+        let cursor_changed = self
+            .cursor_scale_tracker
+            .advance_animations(&mut self.cursor_manager);
+
+        if cursor_changed {
+            // FIXME: can be more granular.
+            self.queue_redraw_all();
+        }
+
+        if self.cursor_scale_tracker.has_animations() {
+            self.queue_redraw_all();
+        }
+        self.arm_cursor_scale_timer();
 
         for state in self.output_state.values_mut() {
             if let Some(transition) = &mut state.screen_transition {
@@ -6069,6 +6235,11 @@ impl Niri {
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
 
+        // Sample the cursor magnification at the target time too, like the layout animations,
+        // so that its steps follow the frame timing rather than whenever the event loop woke up.
+        self.cursor_scale_tracker
+            .advance_animations(&mut self.cursor_manager);
+
         // Update render elements unconditionally as they may be used to draw screencasts later.
         self.update_render_elements(Some(output));
 
@@ -6092,6 +6263,7 @@ impl Niri {
             state.unfinished_animations_remain |= self
                 .cursor_manager
                 .is_current_cursor_animated(output.current_scale().integer_scale());
+            state.unfinished_animations_remain |= self.cursor_scale_tracker.has_animations();
 
             // Also check layer surfaces.
             if !state.unfinished_animations_remain {
@@ -6226,6 +6398,7 @@ impl Niri {
             RedrawState::Queued => (),
             RedrawState::WaitingForVBlank { .. } => unreachable!(),
             RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
+            RedrawState::WaitingForVirtualVBlank { .. } => unreachable!(),
             RedrawState::WaitingForEstimatedVBlank(token)
             | RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
                 output_state.redraw_state = RedrawState::WaitingForEstimatedVBlank(token);
@@ -6288,7 +6461,8 @@ impl Niri {
             state @ (RedrawState::Idle
             | RedrawState::Queued
             | RedrawState::WaitingForVBlank { .. }
-            | RedrawState::WaitingForFrameCompletion { .. }) => {
+            | RedrawState::WaitingForFrameCompletion { .. }
+            | RedrawState::WaitingForVirtualVBlank { .. }) => {
                 error!(
                     "unexpected redraw state for output {name} \
                     (should be WaitingForEstimatedVBlank or WaitingForEstimatedVBlankAndQueued): \
@@ -6303,6 +6477,101 @@ impl Niri {
             self.send_frame_callbacks_for_virtual_output(&output);
         } else {
             let monitors_active = self.is_output_active(&output, backend.is_active());
+            self.send_frame_callbacks(&output, monitors_active);
+        }
+    }
+
+    pub fn render_virtual_output(
+        &mut self,
+        output: &Output,
+        target_presentation_time: Duration,
+    ) -> RenderResult {
+        use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+
+        let now = get_monotonic_time();
+
+        let states = RenderElementStates::default();
+        let mut presentation_feedbacks = self.take_presentation_feedbacks(output, &states);
+        presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
+            now,
+            Refresh::Unknown,
+            0,
+            wp_presentation_feedback::Kind::empty(),
+        );
+
+        let Some(output_state) = self.output_state.get_mut(output) else {
+            error!("missing output state for output {}", output.name());
+            return RenderResult::Skipped;
+        };
+
+        match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
+            RedrawState::Idle => unreachable!(),
+            RedrawState::Queued => (),
+            RedrawState::WaitingForVBlank { .. } => unreachable!(),
+            RedrawState::WaitingForFrameCompletion { .. } => unreachable!(),
+            RedrawState::WaitingForEstimatedVBlank(token)
+            | RedrawState::WaitingForEstimatedVBlankAndQueued(token)
+            | RedrawState::WaitingForVirtualVBlank { token, .. } => {
+                self.event_loop.remove(token);
+            }
+        }
+
+        output_state.frame_callback_sequence = output_state.frame_callback_sequence.wrapping_add(1);
+        output_state.frame_clock.presented(target_presentation_time);
+
+        if let Some(refresh_interval) = output_state.frame_clock.refresh_interval() {
+            let mut duration = target_presentation_time.saturating_sub(now);
+            if duration.is_zero() {
+                duration = refresh_interval;
+            }
+
+            let output_clone = output.clone();
+            let timer = Timer::from_duration(duration);
+            let token = self
+                .event_loop
+                .insert_source(timer, move |_, _, data| {
+                    data.niri
+                        .on_virtual_vblank_timer(&data.backend, output_clone.clone());
+                    TimeoutAction::Drop
+                })
+                .unwrap();
+            output_state.redraw_state = RedrawState::WaitingForVirtualVBlank {
+                token,
+                redraw_needed: false,
+            };
+        }
+
+        RenderResult::Submitted
+    }
+
+    fn on_virtual_vblank_timer(&mut self, backend: &Backend, output: Output) {
+        let span = tracy_client::span!("Niri::on_virtual_vblank_timer");
+
+        let name = output.name();
+        span.emit_text(&name);
+
+        let Some(output_state) = self.output_state.get_mut(&output) else {
+            error!("missing output state for {name}");
+            return;
+        };
+
+        output_state.frame_callback_sequence = output_state.frame_callback_sequence.wrapping_add(1);
+
+        let redraw_needed = match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
+            RedrawState::WaitingForVirtualVBlank { redraw_needed, .. } => redraw_needed,
+            state => {
+                error!(
+                    "unexpected redraw state for virtual output {name} \
+                    (should be WaitingForVirtualVBlank): {state:?}"
+                );
+                false
+            }
+        };
+
+        if redraw_needed || output_state.unfinished_animations_remain {
+            self.queue_redraw(&output);
+        } else {
+            let monitors_active = self.monitors_active && backend.is_active();
             self.send_frame_callbacks(&output, monitors_active);
         }
     }
@@ -6834,13 +7103,14 @@ impl Niri {
         };
 
         let frame_callback_time = get_monotonic_time();
+        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
 
         for mapped in self.layout.windows_for_output_mut(output) {
-            if mapped.is_window_cast_target() {
-                ignore_primary_output.set(true);
-            } else if !monitors_active {
-                // Don't normally send frame callbacks to windows when monitors are powered off.
+            if !monitors_active && !mapped.is_window_cast_target() {
                 continue;
+            }
+            if is_virtual || mapped.is_window_cast_target() {
+                ignore_primary_output.set(true);
             }
 
             mapped.send_frame(output, frame_callback_time, None, should_send);
@@ -6852,6 +7122,8 @@ impl Niri {
         if !monitors_active {
             return;
         }
+
+        ignore_primary_output.set(is_virtual);
 
         for surface in layer_map_for_output(output).layers() {
             surface.send_frame(output, frame_callback_time, None, should_send);
@@ -6867,6 +7139,8 @@ impl Niri {
                 send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
             }
         }
+
+        ignore_primary_output.set(false);
 
         if let Some(surface) = self.dnd_icon.as_ref().map(|icon| &icon.surface) {
             send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
@@ -7029,10 +7303,19 @@ impl Niri {
             );
         }
 
+        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
+        let output_selector = |surface: &WlSurface, states: &SurfaceData| {
+            if is_virtual {
+                Some(output.clone())
+            } else {
+                surface_primary_scanout_output(surface, states)
+            }
+        };
+
         for mapped in self.layout.windows_for_output(output) {
             mapped.window.take_presentation_feedback(
                 &mut feedback,
-                surface_primary_scanout_output,
+                output_selector,
                 |surface, _| {
                     surface_presentation_feedback_flags_from_states(
                         surface,
@@ -7044,17 +7327,13 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
-            surface.take_presentation_feedback(
-                &mut feedback,
-                surface_primary_scanout_output,
-                |surface, _| {
-                    surface_presentation_feedback_flags_from_states(
-                        surface,
-                        None,
-                        render_element_states,
-                    )
-                },
-            );
+            surface.take_presentation_feedback(&mut feedback, output_selector, |surface, _| {
+                surface_presentation_feedback_flags_from_states(
+                    surface,
+                    None,
+                    render_element_states,
+                )
+            });
         }
 
         if let Some(surface) = &self.output_state[output].lock_surface {
@@ -7063,7 +7342,7 @@ impl Niri {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
-                surface_primary_scanout_output,
+                output_selector,
                 |surface, _| {
                     surface_presentation_feedback_flags_from_states(
                         surface,
@@ -7079,7 +7358,7 @@ impl Niri {
                 take_presentation_feedback_surface_tree(
                     surface,
                     &mut feedback,
-                    surface_primary_scanout_output,
+                    output_selector,
                     |surface, _| {
                         surface_presentation_feedback_flags_from_states(
                             surface,
@@ -8865,6 +9144,42 @@ impl Niri {
         }
     }
 
+    /// Makes sure the event loop wakes up at the cursor shake decay deadline.
+    ///
+    /// While the cursor sits expanded there is nothing to redraw, so with an idle pointer nothing
+    /// else would call `advance_animations()` to start the shrink.
+    fn arm_cursor_scale_timer(&mut self) {
+        let Some(deadline) = self.cursor_scale_tracker.next_wakeup() else {
+            return;
+        };
+
+        // Pointer motion only pushes the deadline later, so an already armed earlier timer is
+        // fine: when it fires early, advance_animations() re-arms for the new deadline.
+        if let Some((token, armed)) = self.cursor_scale_timer {
+            if armed <= deadline {
+                return;
+            }
+            self.event_loop.remove(token);
+            self.cursor_scale_timer = None;
+        }
+
+        let rate = self.clock.rate();
+        if rate <= 0. {
+            return;
+        }
+        let remaining = deadline.saturating_sub(self.clock.now());
+        let timer = Timer::from_duration(remaining.div_f64(rate));
+        let token = self
+            .event_loop
+            .insert_source(timer, |_, _, state| {
+                // Waking up is enough: the loop then runs advance_animations().
+                state.niri.cursor_scale_timer = None;
+                TimeoutAction::Drop
+            })
+            .unwrap();
+        self.cursor_scale_timer = Some((token, deadline));
+    }
+
     pub fn reset_pointer_inactivity_timer(&mut self) {
         if self.pointer_inactivity_timer_got_reset {
             return;
@@ -9023,7 +9338,9 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = BlendSurfaceRenderElement<R>,
+        WaylandRescaled = RescaleRenderElement<BlendSurfaceRenderElement<R>>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
+        NamedPointerRescaled = RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
     }
 }
 

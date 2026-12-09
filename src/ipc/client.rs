@@ -48,9 +48,9 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
             refresh_rate,
         } => Request::CreateVirtualOutput {
             name: name.clone(),
-            width: Some(*width),
-            height: Some(*height),
-            refresh_rate: Some(*refresh_rate),
+            width: *width,
+            height: *height,
+            refresh_rate: *refresh_rate,
         },
         Msg::RemoveVirtualOutput { name } => Request::RemoveVirtualOutput { name: name.clone() },
         Msg::Workspaces => Request::Workspaces,
