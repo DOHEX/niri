@@ -56,9 +56,7 @@ use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
 
-use crate::protocols::raw::xx_hotkey::v1::client::xx_hotkey_manager_v1::{
-    self, XxHotkeyManagerV1,
-};
+use crate::protocols::raw::xx_hotkey::v1::client::xx_hotkey_manager_v1::{self, XxHotkeyManagerV1};
 use crate::protocols::raw::xx_hotkey::v1::client::xx_hotkey_v1::{self, XxHotkeyV1};
 use crate::utils::id::IdCounter;
 

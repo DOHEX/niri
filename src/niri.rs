@@ -5619,8 +5619,8 @@ impl Niri {
         self.layout.with_windows_mut(|mapped, output| {
             mapped.update_tiled_state(config.prefer_no_csd);
 
-            let output_inactive = all_invisible
-                || output.is_some_and(|output| inactive_outputs.contains(output));
+            let output_inactive =
+                all_invisible || output.is_some_and(|output| inactive_outputs.contains(output));
 
             // We already mark windows as visible elsewhere.
             //

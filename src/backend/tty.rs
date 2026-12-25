@@ -4489,10 +4489,7 @@ fn pick_mode(
     mode.map(|m| (*m, fallback))
 }
 
-fn get_edid_blob(
-    device: &DrmDevice,
-    connector: connector::Handle,
-) -> anyhow::Result<Vec<u8>> {
+fn get_edid_blob(device: &DrmDevice, connector: connector::Handle) -> anyhow::Result<Vec<u8>> {
     let (_, info, value) =
         find_drm_property(device, connector, "EDID").context("no EDID property")?;
     let blob = info
