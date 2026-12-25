@@ -37,13 +37,13 @@ tracy-client = { version = "0.18.5", default-features = false }
 [workspace.dependencies.smithay]
 # version = "0.4.1"
 git = "https://github.com/Smithay/smithay.git"
-rev = "54cf9c10fe214066f2e69f43784aafde0d921682"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 default-features = false
 
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
-rev = "54cf9c10fe214066f2e69f43784aafde0d921682"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 # path = "../smithay/smithay-drm-extras"
 
 [package]
@@ -79,11 +79,11 @@ drm-ffi = "0.9.1"
 fastrand = "2.5.0"
 futures-util = { version = "0.3", default-features = false, features = ["std", "io"] }
 git-version = "0.3.9"
-glam = "0.33"
+glam = "0.34"
 input = { version = "0.10.0", features = ["libinput_1_21"] }
 keyframe = { version = "1.1.1", default-features = false }
 libc = "0.2.189"
-libdisplay-info = { version = "0.3.0", features = ["v0_2"] }
+libdisplay-info = "0.4.0"
 log = { version = "0.4", features = ["max_level_trace", "release_max_level_debug"] }
 niri-config = { version = "26.4.0", path = "niri-config" }
 niri-ipc = { version = "26.4.0", path = "niri-ipc", features = ["clap"] }
@@ -182,6 +182,9 @@ assets = [
     { source = "resources/niri-portals.conf", dest = "/usr/share/xdg-desktop-portal/", mode = "644" },
     { source = "resources/niri.service", dest = "/usr/lib/systemd/user/", mode = "644" },
     { source = "resources/niri-shutdown.target", dest = "/usr/lib/systemd/user/", mode = "644" },
+    { source = "resources/rs.bxt.niri.desktop", dest = "/usr/share/applications/rs.bxt.niri.desktop", mode = "644" },
+    { source = "resources/niri.png", dest = "/usr/share/icons/hicolor/256x256/apps/niri.png", mode = "644" },
+    { source = "resources/niri.svg", dest = "/usr/share/icons/hicolor/scalable/apps/niri.svg", mode = "644" },
 ]
 [package.metadata.generate-rpm.requires]
 alacritty = "*"
@@ -196,6 +199,9 @@ assets = [
     ["resources/niri-portals.conf", "/usr/share/xdg-desktop-portal/", "644"],
     ["resources/niri.service", "/usr/lib/systemd/user/", "644"],
     ["resources/niri-shutdown.target", "/usr/lib/systemd/user/", "644"],
+    ["resources/rs.bxt.niri.desktop", "usr/share/applications/rs.bxt.niri.desktop", "644"],
+    ["resources/niri.png", "usr/share/icons/hicolor/256x256/apps/niri.png", "644"],
+    ["resources/niri.svg", "usr/share/icons/hicolor/scalable/apps/niri.svg", "644"],
 ]
 
 # DOHEX/smithay fork with connector color state support (HDR), the color-management

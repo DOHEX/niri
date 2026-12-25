@@ -261,10 +261,15 @@ pub enum Action {
     },
     /// Open the screenshot UI.
     Screenshot {
-        ///  Whether to show the mouse pointer by default in the screenshot UI.
+        /// Whether to show the mouse pointer by default in the screenshot UI.
         #[serde(default = "default_true")]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = true))]
         show_pointer: bool,
+
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
 
         /// Path to save the screenshot to.
         ///
@@ -287,6 +292,11 @@ pub enum Action {
         #[serde(default = "default_true")]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = true))]
         show_pointer: bool,
+
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
 
         /// Path to save the screenshot to.
         ///
@@ -318,6 +328,11 @@ pub enum Action {
         #[serde(default)]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = false))]
         show_pointer: bool,
+
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
 
         /// Path to save the screenshot to.
         ///
@@ -456,6 +471,10 @@ pub enum Action {
         #[serde(default)]
         filter: Option<RecentWindowsFilter>,
     },
+    /// Focus the next layer-shell panel with on-demand focus.
+    FocusPanelNext {},
+    /// Focus the previous layer-shell panel with on-demand focus.
+    FocusPanelPrevious {},
     /// Focus the column to the left.
     FocusColumnLeft {},
     /// Focus the column to the right.
@@ -665,17 +684,37 @@ pub enum Action {
     /// Center all fully visible columns on the screen.
     CenterVisibleColumns {},
     /// Focus the workspace below.
-    FocusWorkspaceDown {},
+    FocusWorkspaceDown {
+        /// Switch to the workspace instantly, without the workspace switch animation.
+        #[cfg_attr(feature = "clap", arg(long))]
+        #[serde(default)]
+        skip_animation: bool,
+    },
     /// Focus the workspace above.
-    FocusWorkspaceUp {},
+    FocusWorkspaceUp {
+        /// Switch to the workspace instantly, without the workspace switch animation.
+        #[cfg_attr(feature = "clap", arg(long))]
+        #[serde(default)]
+        skip_animation: bool,
+    },
     /// Focus a workspace by reference (index or name).
     FocusWorkspace {
         /// Reference (index or name) of the workspace to focus.
         #[cfg_attr(feature = "clap", arg())]
         reference: WorkspaceReferenceArg,
+
+        /// Switch to the workspace instantly, without the workspace switch animation.
+        #[cfg_attr(feature = "clap", arg(long))]
+        #[serde(default)]
+        skip_animation: bool,
     },
     /// Focus the previous workspace.
-    FocusWorkspacePrevious {},
+    FocusWorkspacePrevious {
+        /// Switch to the workspace instantly, without the workspace switch animation.
+        #[cfg_attr(feature = "clap", arg(long))]
+        #[serde(default)]
+        skip_animation: bool,
+    },
     /// Move the focused window to the workspace below.
     MoveWindowToWorkspaceDown {
         /// Whether the focus should follow the target workspace.

@@ -480,18 +480,34 @@ struct EdidHdrInfo {
 }
 
 impl EdidHdrInfo {
-    fn from_edid(info: &libdisplay_info::info::Info) -> Self {
-        let hdr = info.hdr_static_metadata();
-        let colorimetry = info.supported_signal_colorimetry();
+    /// Parses HDR static metadata and BT.2020 colorimetry directly via `libdisplay_info::ffi`.
+    ///
+    /// `libdisplay-info` 0.4.0 omits `v0_4` from the `cfg` gates on `Info::hdr_static_metadata`
+    /// and `Info::supported_signal_colorimetry`, and enabling its `v0_2` feature fails to compile
+    /// against `libdisplay-info` C 0.4 (`di_cta_svr.vic` type change). Calling the C API directly
+    /// works cleanly with `libdisplay-info` >= 0.2 including 0.4.
+    fn from_edid_blob(data: &[u8]) -> Option<Self> {
+        use libdisplay_info::ffi::info as ffi;
+
+        let info = unsafe { ffi::di_info_parse_edid(data.as_ptr().cast(), data.len()) };
+        if info.is_null() {
+            return None;
+        }
+        let (hdr, colorimetry) = unsafe {
+            let hdr = *ffi::di_info_get_hdr_static_metadata(info);
+            let colorimetry = *ffi::di_info_get_supported_signal_colorimetry(info);
+            ffi::di_info_destroy(info);
+            (hdr, colorimetry)
+        };
         let lum_u16 = |v: f32| v.clamp(0.0, u16::MAX as f32).round() as u16;
-        Self {
+        Some(Self {
             pq: hdr.pq,
             bt2020_rgb: colorimetry.bt2020_rgb,
             max_luminance: lum_u16(hdr.desired_content_max_luminance),
             // EDID reports cd/m²; the infoframe field is in 0.0001 cd/m² units.
             min_luminance: lum_u16(hdr.desired_content_min_luminance * 10000.),
             max_frame_avg_luminance: lum_u16(hdr.desired_content_max_frame_avg_luminance),
-        }
+        })
     }
 
     /// Applies the `peak-luminance` override from the output's HDR config, if any.
@@ -1522,8 +1538,9 @@ impl Tty {
         let supports_hdr_metadata = surface
             .hdr_metadata_supported(connector.handle())
             .unwrap_or(false);
-        let edid_hdr = get_edid_info(&device.drm, connector.handle())
-            .map(|info| EdidHdrInfo::from_edid(&info))
+        let edid_hdr = get_edid_blob(&device.drm, connector.handle())
+            .ok()
+            .and_then(|data| EdidHdrInfo::from_edid_blob(&data))
             .unwrap_or_default();
         let hdr_supported = supports_bt2020 && supports_hdr_metadata && edid_hdr.pq;
         debug!(
@@ -3034,6 +3051,12 @@ impl Tty {
         }
     }
 
+    pub fn cleanup_texture_cache(&mut self) {
+        if let Err(err) = self.gpu_manager.cleanup_texture_cache() {
+            warn!("error cleaning up renderer cache: {err:?}");
+        }
+    }
+
     pub fn get_gamma_size(&self, output: &Output) -> anyhow::Result<u32> {
         let Some(tty_state) = output.user_data().get::<TtyOutputState>() else {
             anyhow::bail!("output {} is not a tty output", output.name());
@@ -4466,10 +4489,10 @@ fn pick_mode(
     mode.map(|m| (*m, fallback))
 }
 
-fn get_edid_info(
+fn get_edid_blob(
     device: &DrmDevice,
     connector: connector::Handle,
-) -> anyhow::Result<libdisplay_info::info::Info> {
+) -> anyhow::Result<Vec<u8>> {
     let (_, info, value) =
         find_drm_property(device, connector, "EDID").context("no EDID property")?;
     let blob = info
@@ -4477,9 +4500,16 @@ fn get_edid_info(
         .convert_value(value)
         .as_blob()
         .context("EDID was not blob type")?;
-    let data = device
+    device
         .get_property_blob(blob)
-        .context("error getting EDID blob value")?;
+        .context("error getting EDID blob value")
+}
+
+fn get_edid_info(
+    device: &DrmDevice,
+    connector: connector::Handle,
+) -> anyhow::Result<libdisplay_info::info::Info> {
+    let data = get_edid_blob(device, connector)?;
     libdisplay_info::info::Info::parse_edid(&data).context("error parsing EDID")
 }
 
