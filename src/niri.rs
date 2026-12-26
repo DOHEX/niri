@@ -6453,12 +6453,7 @@ impl Niri {
         //
         // However, this should probably be restricted to sending frame callbacks to more surfaces,
         // to err on the safe side.
-        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
-        if is_virtual {
-            self.send_frame_callbacks_for_virtual_output(output);
-        } else {
-            self.send_frame_callbacks(output, monitors_active);
-        }
+        self.send_frame_callbacks(output, monitors_active);
 
         crate::with_primary_renderer_any!(backend, |renderer| {
             #[cfg(feature = "xdp-gnome-screencast")]
@@ -6572,11 +6567,38 @@ impl Niri {
 
         if output_state.unfinished_animations_remain {
             self.queue_redraw(&output);
-        } else if crate::backend::VirtualOutputMarker::is_virtual(&output) {
-            self.send_frame_callbacks_for_virtual_output(&output);
         } else {
             let monitors_active = self.is_output_active(&output, backend.is_active());
             self.send_frame_callbacks(&output, monitors_active);
+        }
+    }
+
+    // Virtual outputs have no DRM scanout pass. Compute visibility from the same
+    // render elements so visible windows do not receive xdg_toplevel.suspended.
+    pub fn update_virtual_output_primary_scanout<R: NiriRenderer>(
+        &mut self,
+        renderer: &mut R,
+        output: &Output,
+    ) where
+        UniversalTextureRenderElement: RenderElement<R>,
+        LayoutElementRenderElement<R>: RenderElement<R>,
+        R::Error: Send + Sync + 'static,
+        OutputRenderElements<R>: RenderElement<R>,
+        WindowMruUiRenderElement<R>: RenderElement<R>,
+        MinimizedStripRenderElement<R>: RenderElement<R>,
+        TileRenderElement<R>: RenderElement<R>,
+    {
+        let ctx = RenderCtx {
+            renderer,
+            target: RenderTarget::Output,
+            xray: None,
+        };
+        let elements = self.render_to_vec(ctx, output, true);
+
+        let mut damage_tracker = OutputDamageTracker::from_output(output);
+        match damage_tracker.damage_output(1, &elements) {
+            Ok((_, states)) => self.update_primary_scanout_output(output, &states),
+            Err(err) => warn!("error computing virtual output visibility: {err:?}"),
         }
     }
 
@@ -6670,7 +6692,7 @@ impl Niri {
         if redraw_needed || output_state.unfinished_animations_remain {
             self.queue_redraw(&output);
         } else {
-            let monitors_active = self.monitors_active && backend.is_active();
+            let monitors_active = self.is_output_active(&output, backend.is_active());
             self.send_frame_callbacks(&output, monitors_active);
         }
     }
@@ -7277,46 +7299,6 @@ impl Niri {
         }
     }
 
-    /// Send frame callbacks for a virtual output.
-    ///
-    /// Virtual outputs (e.g. HEADLESS-*) don't go through the normal scanout/render pipeline that
-    /// updates `surface_primary_scanout_output`, so the regular `send_frame_callbacks` visibility
-    /// filtering would often suppress callbacks entirely.
-    ///
-    /// This function therefore sends callbacks to surfaces associated with `output`
-    /// unconditionally (still subject to the per-surface throttling done inside `send_frame`).
-    ///
-    /// Note: this deliberately does not send callbacks for global/pointer-related surfaces (cursor
-    /// image, drag-and-drop icon) because those rely on the normal primary-output based
-    /// deduplication.
-    pub fn send_frame_callbacks_for_virtual_output(&mut self, output: &Output) {
-        let _span = tracy_client::span!("Niri::send_frame_callbacks_for_virtual_output");
-
-        let frame_callback_time = get_monotonic_time();
-
-        for mapped in self.layout.windows_for_output_mut(output) {
-            mapped.send_frame(output, frame_callback_time, None, |_, _| {
-                Some(output.clone())
-            });
-        }
-
-        for surface in layer_map_for_output(output).layers() {
-            surface.send_frame(output, frame_callback_time, None, |_, _| {
-                Some(output.clone())
-            });
-        }
-
-        if let Some(surface) = &self.output_state[output].lock_surface {
-            send_frames_surface_tree(
-                surface.wl_surface(),
-                output,
-                frame_callback_time,
-                None,
-                |_, _| Some(output.clone()),
-            );
-        }
-    }
-
     pub fn send_throttle_frame_callbacks(&mut self) -> f64 {
         let _span = tracy_client::span!("Niri::send_throttle_frame_callbacks");
 
@@ -7622,9 +7604,13 @@ impl Niri {
         });
 
         let reference_luminance = self.output_capture_reference_luminance(output);
-        let Some(damage_tracker) = self.screencopy_state.damage_tracker(manager) else {
-            error!("screencopy queue must not be deleted as long as frames exist");
-            bail!("screencopy queue missing");
+        let mut temp_damage_tracker;
+        let damage_tracker = match self.screencopy_state.damage_tracker(manager) {
+            Some(damage_tracker) => damage_tracker,
+            None => {
+                temp_damage_tracker = OutputDamageTracker::new((0, 0), 1.0, Transform::Normal);
+                &mut temp_damage_tracker
+            }
         };
 
         let (_damages, states) =

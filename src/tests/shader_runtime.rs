@@ -29,6 +29,7 @@ use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEf
 use crate::render_helpers::offscreen::OffscreenBuffer;
 use crate::render_helpers::renderer::NiriCaptureRenderer;
 use crate::render_helpers::resize::ResizeRenderElement;
+use crate::render_helpers::shader_element::draw_audit;
 use crate::render_helpers::shaders::ProgramType;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -249,10 +250,12 @@ fn scene_with_effects_draws_gles() {
     let Some(mut f) = set_up(effects_config()) else {
         return;
     };
+    // Virtual output visibility checks can populate the blur cache during mapping.
+    draw_audit::start();
     add_window(&mut f);
     settle(&mut f);
 
-    let mut drawn = Vec::new();
+    let mut drawn = draw_audit::take_texture_programs();
     for blend in [None, HDR_BLEND] {
         let audit = render_scene(&mut f, blend);
         audit.assert_drew(&[ProgramType::Border, ProgramType::Shadow]);
@@ -523,10 +526,12 @@ fn scene_xray_layer_surface_draws_gles() {
     layer.ack_last_and_commit();
     f.double_roundtrip(id);
 
+    // Virtual output visibility checks can populate the blur cache during mapping.
+    draw_audit::start();
     add_window(&mut f);
     settle(&mut f);
 
-    let mut drawn = Vec::new();
+    let mut drawn = draw_audit::take_texture_programs();
     for blend in [None, HDR_BLEND] {
         let audit = render_scene(&mut f, blend);
         audit.assert_drew(&[ProgramType::Border]);

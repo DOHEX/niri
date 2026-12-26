@@ -303,6 +303,18 @@ impl Mapped {
     pub fn new(window: Window, rules: ResolvedWindowRules, hook: HookId, config: &Config) -> Self {
         let surface = window.wl_surface().expect("no X11 support");
         let credentials = get_credentials_for_surface(&surface);
+        // The initial configure can already be suspended when mapped with outputs off.
+        let suspend = with_toplevel_role(window.toplevel().expect("no X11 support"), |role| {
+            if role
+                .current_server_state()
+                .states
+                .contains(xdg_toplevel::State::Suspended)
+            {
+                Suspend::Suspended
+            } else {
+                Suspend::Visible
+            }
+        });
         let mut rv = Self {
             window,
             id: MappedId::next(),
@@ -338,7 +350,7 @@ impl Mapped {
             is_pending_maximized: false,
             uncommitted_maximized: Vec::new(),
             focus_timestamp: None,
-            suspend: Suspend::default(),
+            suspend,
         };
 
         rv.is_maximized = rv.sizing_mode().is_maximized();

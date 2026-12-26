@@ -17,7 +17,7 @@ use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::libinput::LibinputInputBackend;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{ImportDma, ImportEgl};
+use smithay::backend::renderer::{ImportDma, ImportEgl, Renderer as _};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::input;
@@ -336,6 +336,9 @@ impl Headless {
         output: &Output,
         target_presentation_time: Duration,
     ) -> RenderResult {
+        if let Some(renderer) = self.renderer.as_mut() {
+            niri.update_virtual_output_primary_scanout(renderer, output);
+        }
         niri.render_virtual_output(output, target_presentation_time)
     }
 
@@ -380,6 +383,14 @@ impl Headless {
 
     pub fn ipc_outputs(&self) -> Arc<Mutex<IpcOutputMap>> {
         self.ipc_outputs.clone()
+    }
+
+    pub fn cleanup_texture_cache(&mut self) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            if let Err(err) = renderer.cleanup_texture_cache() {
+                warn!("error cleaning up renderer cache: {err:?}");
+            }
+        }
     }
 }
 

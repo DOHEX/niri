@@ -2366,6 +2366,9 @@ impl Tty {
         let mut rv = RenderResult::Skipped;
 
         if VirtualOutputMarker::is_virtual(output) {
+            crate::with_primary_renderer_any!(self, |renderer| {
+                niri.update_virtual_output_primary_scanout(renderer, output)
+            });
             return niri.render_virtual_output(output, target_presentation_time);
         }
 

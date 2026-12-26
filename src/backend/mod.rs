@@ -269,7 +269,7 @@ impl Backend {
         match self {
             Backend::Tty(tty) => tty.cleanup_texture_cache(),
             Backend::Winit(winit) => winit.cleanup_texture_cache(),
-            Backend::Headless(_) => (),
+            Backend::Headless(headless) => headless.cleanup_texture_cache(),
         }
     }
 
