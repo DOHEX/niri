@@ -143,15 +143,13 @@ impl CursorManager {
         self.dynamic_size_multiplier.get()
     }
 
-    /// Pixel size the cursor targets without magnification, considering fractional scaling.
-    fn base_pixel_size(&self, scale: i32, fractional_scale: f64) -> u32 {
-        let effective_scale = if (fractional_scale - f64::from(scale)).abs() > 0.01 {
-            fractional_scale
-        } else {
-            f64::from(scale)
-        };
-
-        (f64::from(self.size) * effective_scale).round().max(1.) as u32
+    /// Pixel size the cursor targets without magnification.
+    ///
+    /// Uses the integer `scale` because `MemoryRenderBuffer` and `XCursor::hotspot().to_logical()`
+    /// both divide by the integer buffer scale; picking a smaller image for a fractional scale
+    /// shrinks the rendered cursor by `fractional_scale / scale`.
+    fn base_pixel_size(&self, scale: i32, _fractional_scale: f64) -> u32 {
+        (i32::from(self.size) * scale.max(1)).max(1) as u32
     }
 
     /// Resolves the theme image to draw for `icon` at the current size multiplier.
@@ -529,5 +527,14 @@ mod tests {
         let base = images.nearest_size(30);
         assert_eq!(base, 32);
         assert_eq!(images.covering_size(f64::from(base)), 32);
+    }
+
+    #[test]
+    fn base_pixel_size_uses_integer_scale_for_fractional_outputs() {
+        let manager = CursorManager::new("default", 20);
+        // On a 1.25x output (integer scale 2), the buffer is tagged with scale 2, so the cursor
+        // image must target 20 * 2 = 40px rather than 20 * 1.25 = 25px.
+        assert_eq!(manager.base_pixel_size(2, 1.25), 40);
+        assert_eq!(manager.base_pixel_size(2, 2.0), 40);
     }
 }
